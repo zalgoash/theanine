@@ -93,7 +93,7 @@ theanine
     -t, --time=<int>      watchdog deadline in seconds
     --watt=<int>      selected wattage for the processor (enter 0 to prevent changes - 0 as default - "only Ryzen is supported", on non-Ryzen devices this value will be ignored)
     -f, --freeze=<str>    comma-separated process names to suspend in cgroup v2
-    --offline-cores       offline secondary cpu cores (cores 2..N - enable this to use -w/--watt)
+    --offline-cores       offline secondary cpu cores (cores 2..N - enable this to use watt)
     --wake-in=<int>       schedule ACPI RTC wakealarm after N seconds
     --exec-user=<str>     execute command under caller UID (unprivileged POSIX context if exec-user-unsafe is false)
     --exec-user-unsafe    execute command with su
