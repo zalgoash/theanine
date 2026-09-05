@@ -94,6 +94,9 @@ Now, one day I decided to build a S0.5 mode called theanine, named after the com
 
 I would be very happy if we could bring this small project to fruition with your criticism, suggestions, and support, although I doubt there's anyone here besides myself.
 
+## Warning
+It's important to know that your device may encounter edge cases, even with fallback solutions in place. It's best to be cautious when using such tools. I have personally tested it on three laptops and one desktop running Debian, Mint, Ubuntu, and other distributions (X.Org is more stable in this regard than Wayland). However, this certainly does not guarantee complete stability, and due to the nature of hardware, testing cannot be replaced by simulators, as real hardware ecosystems involve complex interactions that cannot be fully simulated. For example, a laptop lid sensor might behave completely differently on another device.
+
 ## License
 This project is licensed under the Mozilla Public License 2.0 (MPL-2.0).
 
