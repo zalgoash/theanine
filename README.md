@@ -6,17 +6,30 @@ L-theanine (theanine) is a simple CLI tool for managing rtc wakealarm, hardware 
 
 To compile and install and maybe use (yes, I'm really lazy about writing makefiles):
 ```sh
-git clone --depth 1 https://codeberg.org/kitb/theanine && cd theanine
+sudo apt update
+sudo apt install -y build-essential git cmake curl libpci-dev libsystemd-dev
 
+if [ ! -f /usr/local/include/ryzenadj.h ] || [ ! -f /usr/local/lib/libryzenadj.so ]; then
+    rm -rf /tmp/RyzenAdj
+    git clone --depth=1 https://github.com/FlyGoat/RyzenAdj.git /tmp/RyzenAdj
+    cmake -B /tmp/RyzenAdj/build -S /tmp/RyzenAdj -DCMAKE_BUILD_TYPE=Release
+    make -C /tmp/RyzenAdj/build -j$(nproc)
+    sudo cp /tmp/RyzenAdj/lib/ryzenadj.h /usr/local/include/
+    sudo cp /tmp/RyzenAdj/build/libryzenadj.so /usr/local/lib/
+    sudo ldconfig
+    rm -rf /tmp/RyzenAdj
+fi
+
+git clone --depth 1 https://codeberg.org/kitb/theanine && cd theanine
 curl -O https://raw.githubusercontent.com/cofyc/argparse/master/argparse.h
 curl -O https://raw.githubusercontent.com/cofyc/argparse/master/argparse.c
 curl -O https://raw.githubusercontent.com/rxi/log.c/master/src/log.h
 curl -O https://raw.githubusercontent.com/rxi/log.c/master/src/log.c
 curl -O https://raw.githubusercontent.com/antirez/sds/master/sds.h
 curl -O https://raw.githubusercontent.com/antirez/sds/master/sds.c
-curl -O https://raw.githubusercontent.com/nothings/stb/master/stb_ds.h
-https://raw.githubusercontent.com/cxong/tinydir/master/tinydir.h
 curl -O https://raw.githubusercontent.com/antirez/sds/master/sdsalloc.h
+curl -O https://raw.githubusercontent.com/nothings/stb/master/stb_ds.h
+curl -O https://raw.githubusercontent.com/cxong/tinydir/master/tinydir.h
 
 # A micro-header that I use in most of my projects.
 cat << 'EOF' > time_util.h
@@ -52,7 +65,12 @@ static inline uint64_t time_now_ms(void) {
 #endif
 EOF
 
-gcc -O2 -Wall -Wextra -Werror theanine.c sds.c log.c argparse.c -I. -lsystemd -o theanine
+gcc -O2 -Wall -Wextra -Werror \
+    theanine.c sds.c log.c argparse.c \
+    -I. \
+    -lsystemd -lryzenadj -lm -Wl,-z,noexecstack \
+    -o theanine
+
 sudo cp theanine /usr/local/bin/
 
 cd ..
@@ -73,6 +91,7 @@ theanine
     -h, --help            show this help message and exit
     -p, --process=<str>   target pid(s) or process name(s) to monitor
     -t, --time=<int>      watchdog deadline in seconds
+    -w, --watt=<int>      selected wattage for the processor (enter 0 to prevent changes - 6 as default - "only Ryzen is supported", on non-Ryzen devices this value will be ignored)
     -f, --freeze=<str>    comma-separated process names to suspend in cgroup v2
     --offline-cores       offline secondary cpu cores (cores 2..N)
     --wake-in=<int>       schedule ACPI RTC wakealarm after N seconds
