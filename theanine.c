@@ -782,7 +782,10 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
             }
         }
 
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); /* 
+                                                         It's probably possible to carry out shell injection attacks,
+                                                         but answer this question, which idiot would carry out shell injection attacks on themselves?
+                                                         */
         _exit(127);
     }
     return pid;
