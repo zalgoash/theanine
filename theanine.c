@@ -76,7 +76,7 @@ static uint32_t baselineSlow = 25000;
 static const uint32_t minWatt = 4;
 static const uint32_t maxWatt = 35;
 
-static uint32_t ryzenEcoWatt = 6; 
+static uint32_t ryzenEcoWatt = 0; 
 
 static void handleSignal(int sig);
 
@@ -153,10 +153,10 @@ static int setRyzenEco(bool enable, uint32_t targetWatts) {
         activeEcoWatts = targetWatts;
     }
     if (activeEcoWatts < minWatt) {
-        log_warn("target %dW is too low, clamping to safe 5W.", activeEcoWatts);
+        log_warn("target %dW is too low, clamping to safe 5W", activeEcoWatts);
         activeEcoWatts = 5;
     } else if (activeEcoWatts > maxWatt) {
-        log_warn("target %dW is too high, clamping to 35W.", activeEcoWatts);
+        log_warn("target %dW is too high, clamping to 35W", activeEcoWatts);
         activeEcoWatts = 35;
     }
 
@@ -166,14 +166,16 @@ static int setRyzenEco(bool enable, uint32_t targetWatts) {
     set_slow_limit(ryzenHandle, milliWattsCap);
     set_power_saving(ryzenHandle);
     ecoThrottled = true;
-    log_info("cpu throttled to eco mode: %dW.", activeEcoWatts);
+    log_info("cpu throttled to eco mode: %dW", activeEcoWatts);
     return 0;
 }
 
 static void handleSignal(int sig) {
     (void)sig;
     isAppRunning = 0;
-    ryzenRestore();
+    if (ryzenEcoWatt > 0) {
+        ryzenRestore();
+    }
 }
 
 static inline void sdsClean(sds *targSds) {
@@ -819,9 +821,9 @@ int main(int argc, const char **argv) {
         OPT_HELP(),
         OPT_STRING('p', "process", &targetsArg, "target pid(s) or process name(s) to monitor", NULL, 0, 0),
         OPT_INTEGER('t', "time", &timeoutSec, "watchdog deadline in seconds", NULL, 0, 0),
-        OPT_INTEGER('w', "watt", &ryzenEcoWatt, "selected wattage for the processor \x1b[1m(enter 0 to prevent changes - 6 as default - \"\x1b[31monly Ryzen is supported\x1b[0m\x1b[1m\", on non-Ryzen devices this value will be ignored)\x1b[0m", NULL, 0, 0),
+        OPT_INTEGER('w', "watt", &ryzenEcoWatt, "selected wattage for the processor \x1b[1m(enter 0 to prevent changes - 0 as default - \"\x1b[31monly Ryzen is supported\x1b[0m\x1b[1m\", on non-Ryzen devices this value will be ignored)\x1b[0m", NULL, 0, 0),
         OPT_STRING('f', "freeze", &freezeArg, "comma-separated process names to suspend in cgroup v2", NULL, 0, 0),
-        OPT_BOOLEAN(0, "offline-cores", &optOfflineCores, "offline secondary cpu cores \x1b[1m(cores 2..N)\x1b[0m", NULL, 0, 0),
+        OPT_BOOLEAN(0, "offline-cores", &optOfflineCores, "offline secondary cpu cores \x1b[1m(cores 2..N - enable this to use -w/--watt)\x1b[0m", NULL, 0, 0),
         OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule ACPI RTC wakealarm after N seconds", NULL, 0, 0),
         OPT_STRING(0, "exec-user", &execUserCmd, "execute command under caller UID \x1b[1m(unprivileged POSIX context if exec-user-unsafe is false)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "exec-user-unsafe", &execUserCmdUnsafe, "execute command with su", NULL, 0, 0),
@@ -853,6 +855,10 @@ int main(int argc, const char **argv) {
         log_set_level(LOG_DEBUG);
     } else {
         log_set_level(LOG_INFO);
+    }
+
+    if (ryzenEcoWatt > 0 && optOfflineCores == false) { // ignore eco mode when optOfflineCores is false
+        ryzenEcoWatt = 0;
     }
 
     log_info("caller uid resolved: %u", targetUid);
