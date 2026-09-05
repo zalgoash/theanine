@@ -6,7 +6,7 @@ L-theanine (theanine) is a simple CLI tool for managing rtc wakealarm, hardware 
 
 To compile and install and maybe use (yes, I'm really lazy about writing makefiles):
 ```sh
-mkdir theanine && cd theanine
+git clone --depth 1 https://codeberg.org/kitb/theanine && cd theanine
 
 curl -O https://raw.githubusercontent.com/cofyc/argparse/master/argparse.h
 curl -O https://raw.githubusercontent.com/cofyc/argparse/master/argparse.c
