@@ -1,0 +1,852 @@
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <errno.h>
+#include <pwd.h>
+#include <grp.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <systemd/sd-bus.h>
+#include <sys/prctl.h>
+
+#define STB_DS_IMPLEMENTATION
+#include "stb_ds.h"
+
+#include "sds.h"
+#include "tinydir.h"
+#include "log.h"
+#include "argparse.h"
+#include "time_util.h"
+
+#define MAX_CPUS 256
+#define CGROUP_ICEBOX "/sys/fs/cgroup/theanine_icebox" // maybe the bast name?.
+
+typedef struct {
+    pid_t pid;
+    sds origCgroup;
+} FrozenProcess;
+
+typedef struct {
+    pid_t pid;
+    bool reportedExit;
+} MonitoredTarget;
+
+typedef struct {
+    sds path;
+    sds origVal;
+} BacklightEntry;
+
+static volatile sig_atomic_t isAppRunning = 1;
+static int inhibitFd = -1;
+static uint32_t ppdCookie = 0;
+static uint8_t offlinedCpus[MAX_CPUS] = {0};
+
+static FrozenProcess *frozenList = NULL;
+static bool isFreezerActive = false;
+static uid_t targetUid = 1000;
+
+static sds *freezePatterns = NULL;
+static MonitoredTarget *monitoredList = NULL;
+static BacklightEntry *savedBacklights = NULL;
+
+static bool optOfflineCores = false;
+static bool optHibernate = false;
+static bool optSuppressDisplay = false;
+static bool execUserCmdUnsafe = false;
+static bool ignoreLid = false;
+
+static void handleSignal(int sig) {
+    (void)sig;
+    isAppRunning = 0;
+}
+
+static inline void sdsClean(sds *targSds) {
+    if (targSds && *targSds) {
+        sdsfree(*targSds);
+        *targSds = NULL;
+    }
+}
+static inline void tinydirClosep(tinydir_dir *dir) {
+    if (dir && dir->has_next) tinydir_close(dir);
+}
+
+#define _cleanup_tinydir_ __attribute__((cleanup(tinydirClosep)))
+#define _cleanup_sds_     __attribute__((cleanup(sdsClean)))
+#define likely(x)         __builtin_expect(!!(x), 1) // !! --> bool only
+#define unlikely(x)       __builtin_expect(!!(x), 0)
+
+static sds readSysfsFile(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+
+    sds content = sdsempty();
+    char chunk[256]; // definitely enough.
+    ssize_t bytesRead;
+
+    while ((bytesRead = read(fd, chunk, sizeof(chunk))) > 0) {
+        content = sdscatlen(content, chunk, bytesRead);
+    }
+    close(fd);
+    return content;
+}
+
+static bool writeControlFile(const char *path, const char *val) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return false;
+    ssize_t len = (ssize_t)strlen(val);
+    ssize_t written = write(fd, val, len);
+    close(fd);
+    return written == len;
+}
+
+static uid_t resolveCallerUid(void) {
+    const char *sudoUid = getenv("SUDO_UID");
+    if (sudoUid) {
+        uid_t u = (uid_t)atoi(sudoUid);
+        if (u >= 1000) return u;
+    }
+    return getuid();
+}
+
+static bool checkPidActive(pid_t pid) {
+    int status;
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r > 0) return false;
+    if (r == 0) return true;
+
+    if (kill(pid, 0) == 0) {
+        _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/stat", pid);
+        _cleanup_sds_ sds statContent = readSysfsFile(path);
+        if (statContent) {
+            char *paren = strrchr(statContent, ')');
+            bool isZombie = (paren && paren[1] == ' ' && paren[2] == 'Z');
+            return !isZombie;
+        }
+        return true;
+    }
+    return (errno == EPERM);
+}
+
+static sds readProcessComm(pid_t pid) {
+    _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/comm", pid);
+    sds comm = readSysfsFile(path);
+
+    if (comm) {
+        sdstrim(comm, " \r\n\t");
+        return comm;
+    }
+    return sdsnew("unknown");
+}
+
+static sds readProcessCgroup(pid_t pid) {
+    _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/cgroup", pid);
+    _cleanup_sds_ sds raw = readSysfsFile(path);
+    if (!raw) return NULL;
+
+    int lineCount = 0;
+    sds *lines = sdssplitlen(raw, sdslen(raw), "\n", 1, &lineCount);
+    sds cgroupResult = NULL;
+
+    for (int i = 0; i < lineCount; i++) {
+        if (strncmp(lines[i], "0::", 3) == 0) {
+            cgroupResult = sdsnew(lines[i] + 3);
+            sdstrim(cgroupResult, " \r\n\t");
+            break;
+        }
+    }
+
+    sdsfreesplitres(lines, lineCount);
+    return cgroupResult;
+}
+
+static pid_t getParentPid(pid_t pid) {
+    _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/status", pid);
+    _cleanup_sds_ sds status = readSysfsFile(path);
+    if (!status) return 0;
+
+    int lineCount = 0;
+    sds *lines = sdssplitlen(status, sdslen(status), "\n", 1, &lineCount);
+    pid_t ppid = 0;
+
+    for (int i = 0; i < lineCount; i++) {
+        if (strncmp(lines[i], "PPid:", 5) == 0) {
+            ppid = (pid_t)atoi(lines[i] + 5);
+            break;
+        }
+    }
+
+    sdsfreesplitres(lines, lineCount);
+    return ppid;
+}
+
+static bool isAncestorOfSelf(pid_t queryPid) {
+    pid_t cur = getpid();
+    while (cur > 1) {
+        if (cur == queryPid) return true;
+        pid_t ppid = getParentPid(cur);
+        if (ppid <= 1 || ppid == cur) break;
+        cur = ppid;
+    }
+    return (cur == queryPid);
+}
+
+static bool isNumericString(const char *s) {
+    if (!s || *s == '\0') return false;
+    for (int i = 0; s[i]; i++) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    return true;
+}
+
+static void addMonitoredPid(pid_t p) {
+    if (p <= 1) return;
+    for (int i = 0; i < arrlen(monitoredList); i++) {
+        if (monitoredList[i].pid == p) return;
+    }
+    MonitoredTarget target = {.pid = p, .reportedExit = false};
+    arrpush(monitoredList, target);
+}
+
+static void resolveProcessNameToPid(const char *name) {
+    _cleanup_tinydir_ tinydir_dir procDir;
+    if (tinydir_open(&procDir, "/proc") < 0) return;
+
+    size_t found = 0;
+    _cleanup_sds_ sds searchPattern = sdsnew(name);
+
+    while (procDir.has_next) {
+        tinydir_file file;
+        tinydir_readfile(&procDir, &file);
+
+        if (likely((file.is_dir && isNumericString(file.name)))) { // It has a very negligible effect, but adding it doesn't cause any problems.
+            pid_t pid = (pid_t)atoi(file.name);
+            if (pid > 1 && pid != getpid() && !isAncestorOfSelf(pid)) {
+                _cleanup_sds_ sds comm = readProcessComm(pid);
+
+                _cleanup_sds_ sds cmdlinePath = sdscatprintf(sdsempty(), "/proc/%d/cmdline", pid);
+                _cleanup_sds_ sds cmdline = readSysfsFile(cmdlinePath);
+
+                bool matched = false;
+                if (comm && strcasestr(comm, searchPattern)) {
+                    matched = true;
+                } else if (cmdline && sdslen(cmdline) > 0 && strcasestr(cmdline, searchPattern)) {
+                    matched = true;
+                }
+
+                if (matched) {
+                    addMonitoredPid(pid);
+                    found++;
+                }
+            }
+        }
+        tinydir_next(&procDir);
+    }
+
+    if (found > 0) {
+        log_info("resolved process target '%s': matched %zu pid(s)", searchPattern, found);
+    } else {
+        log_warn("no active processes found matching target '%s'", searchPattern);
+    }
+}
+
+static void parseTargets(const char *input) {
+    if (!input || strlen(input) == 0) return;
+
+    _cleanup_sds_ sds raw = sdsnew(input);
+    int count = 0;
+    sds *tokens = sdssplitlen(raw, sdslen(raw), ",", 1, &count);
+
+    for (int i = 0; i < count; i++) {
+        sdstrim(tokens[i], " \t\r\n:");
+        if (sdslen(tokens[i]) == 0) continue;
+
+        if (isNumericString(tokens[i])) {
+            addMonitoredPid((pid_t)atoi(tokens[i]));
+        } else {
+            resolveProcessNameToPid(tokens[i]);
+        }
+    }
+
+    sdsfreesplitres(tokens, count);
+}
+
+static size_t countActivePids(void) {
+    size_t active = 0;
+    for (int i = 0; i < arrlen(monitoredList); i++) {
+        if (checkPidActive(monitoredList[i].pid)) {
+            active++;
+        } else if (!monitoredList[i].reportedExit) {
+            monitoredList[i].reportedExit = true;
+            _cleanup_sds_ sds commName = readProcessComm(monitoredList[i].pid);
+            log_info("monitored target terminated: pid=%d, comm=%s", monitoredList[i].pid, commName);
+        }
+    }
+    return active;
+}
+
+static int acquireInhibitor(const char *what, const char *who, const char *why) { // what? who?? why!!!??
+    sd_bus *bus = NULL;
+    sd_bus_message *reply = NULL;
+    sd_bus_error error = SD_BUS_ERROR_NULL;
+
+    int r = sd_bus_open_system(&bus);
+    if (r < 0) {
+        log_error("sd_bus_open_system failed: code=%d", r);
+        return r;
+    }
+
+    r = sd_bus_call_method(bus,
+                           "org.freedesktop.login1",
+                           "/org/freedesktop/login1",
+                           "org.freedesktop.login1.Manager",
+                           "Inhibit",
+                           &error,
+                           &reply,
+                           "ssss", // I'm not a Java programmer, but I know what it feels like to declare arguments.
+                           what, who, why, "block");
+    if (r < 0) {
+        log_error("inhibit request rejected: %s", error.message);
+        sd_bus_error_free(&error);
+        sd_bus_unref(bus);
+        return r;
+    }
+
+    int tempFd = -1;
+    sd_bus_message_read(reply, "h", &tempFd);
+    int fd = dup(tempFd);
+
+    sd_bus_message_unref(reply);
+    sd_bus_unref(bus);
+    return fd;
+}
+
+static void releaseInhibitor(void) {
+    if (inhibitFd >= 0) {
+        close(inhibitFd);
+        log_info("inhibitor lock released: fd=%d", inhibitFd);
+        inhibitFd = -1;
+    }
+}
+
+static void holdPowerProfile(void) {
+    sd_bus *bus = NULL;
+    sd_bus_message *reply = NULL;
+    if (sd_bus_open_system(&bus) >= 0) {
+        int r = sd_bus_call_method(bus,
+                                   "net.hadess.PowerProfiles",
+                                   "/net/hadess/PowerProfiles",
+                                   "net.hadess.PowerProfiles",
+                                   "HoldProfile",
+                                   NULL,
+                                   &reply,
+                                   "sss",
+                                   "power-saver",
+                                   "theanine",
+                                   "theanine");
+        if (r >= 0) {
+            sd_bus_message_read(reply, "u", &ppdCookie);
+            sd_bus_message_unref(reply);
+            log_info("power-profile held: profile=power-saver, cookie=%u", ppdCookie);
+        }
+        sd_bus_unref(bus);
+    }
+}
+
+static void releasePowerProfile(void) {
+    if (ppdCookie != 0) {
+        sd_bus *bus = NULL;
+        if (sd_bus_open_system(&bus) >= 0) {
+            sd_bus_call_method(bus,
+                               "net.hadess.PowerProfiles",
+                               "/net/hadess/PowerProfiles",
+                               "net.hadess.PowerProfiles",
+                               "ReleaseProfile",
+                               NULL, NULL,
+                               "u",
+                               ppdCookie);
+            sd_bus_unref(bus);
+            log_info("power-profile released: cookie=%u", ppdCookie);
+        }
+        ppdCookie = 0;
+    }
+}
+
+static void offlineSecondaryCpus(void) {
+    if (!optOfflineCores) return;
+
+    int count = 0;
+    for (int i = 2; i < MAX_CPUS; i++) {
+        _cleanup_sds_ sds cpuPath = sdscatprintf(sdsempty(), "/sys/devices/system/cpu/cpu%d/online", i);
+        if (access(cpuPath, W_OK) == 0) {
+            _cleanup_sds_ sds val = readSysfsFile(cpuPath);
+            if (val && sdslen(val) > 0 && val[0] == '1') {
+                if (writeControlFile(cpuPath, "0")) {
+                    offlinedCpus[i] = 1;
+                    count++;
+                }
+            }
+        }
+    }
+
+    if (count > 0) {
+        log_info("cpu hotplug: offlined %d secondary cores (cores 0 and 1 active)", count);
+    }
+}
+
+static void restoreSecondaryCpus(void) {
+    int count = 0;
+    for (int i = 1; i < MAX_CPUS; i++) {
+        if (!offlinedCpus[i]) continue;
+        _cleanup_sds_ sds cpuPath = sdscatprintf(sdsempty(), "/sys/devices/system/cpu/cpu%d/online", i);
+        if (writeControlFile(cpuPath, "1")) {
+            count++;
+        }
+        offlinedCpus[i] = 0;
+    }
+
+    if (count > 0) {
+        log_info("cpu hotplug: restored %d secondary cores", count);
+    }
+}
+
+static void parseFreezePatterns(const char *input) {
+    if (!input || strlen(input) == 0) return;
+
+    _cleanup_sds_ sds raw = sdsnew(input);
+    int count = 0;
+    sds *tokens = sdssplitlen(raw, sdslen(raw), ",", 1, &count);
+
+    for (int i = 0; i < count; i++) {
+        sdstrim(tokens[i], " \t\r\n:");
+        if (sdslen(tokens[i]) > 0) {
+            arrpush(freezePatterns, sdsdup(tokens[i]));
+        }
+    }
+
+    sdsfreesplitres(tokens, count);
+}
+
+static bool shouldFreezePid(pid_t pid) {
+    if (pid <= 1 || isAncestorOfSelf(pid)) return false;
+
+    _cleanup_sds_ sds statusPath = sdscatprintf(sdsempty(), "/proc/%d/status", pid);
+    _cleanup_sds_ sds status = readSysfsFile(statusPath);
+    if (!status) return false;
+
+    uid_t uid = 0;
+    int lineCount = 0;
+    sds *lines = sdssplitlen(status, sdslen(status), "\n", 1, &lineCount);
+    for (int i = 0; i < lineCount; i++) {
+        if (sscanf(lines[i], "Uid:\t%d", &uid) == 1) break;
+    }
+    sdsfreesplitres(lines, lineCount);
+
+    if (uid != targetUid) return false;
+
+    _cleanup_sds_ sds comm = readProcessComm(pid);
+    _cleanup_sds_ sds cmdPath = sdscatprintf(sdsempty(), "/proc/%d/cmdline", pid);
+    _cleanup_sds_ sds cmdline = readSysfsFile(cmdPath);
+
+    bool shouldFreeze = false;
+    for (int i = 0; i < arrlen(freezePatterns); i++) {
+        const char *tgt = freezePatterns[i];
+        if ((comm && strcasestr(comm, tgt)) || (cmdline && sdslen(cmdline) > 0 && strcasestr(cmdline, tgt))) {
+            shouldFreeze = true;
+            break;
+        }
+    }
+    return shouldFreeze;
+}
+
+static void engageTargetedFreezer(void) {
+    if (arrlen(freezePatterns) == 0) return;
+    if (access("/sys/fs/cgroup/cgroup.controllers", F_OK) != 0) return;
+    if (mkdir(CGROUP_ICEBOX, 0755) < 0 && errno != EEXIST) return;
+
+    _cleanup_tinydir_ tinydir_dir procDir;
+    if (tinydir_open(&procDir, "/proc") < 0) return;
+
+    size_t count = 0;
+    _cleanup_sds_ sds matchedNames = sdsempty();
+
+    while (procDir.has_next) {
+        tinydir_file file;
+        tinydir_readfile(&procDir, &file);
+
+        if (file.is_dir && isNumericString(file.name)) {
+            pid_t pid = (pid_t)atoi(file.name);
+            if (pid > 1 && shouldFreezePid(pid)) {
+                sds origCg = readProcessCgroup(pid);
+                if (origCg) {
+                    _cleanup_sds_ sds pidStr = sdscatprintf(sdsempty(), "%d\n", pid);
+                    if (writeControlFile(CGROUP_ICEBOX "/cgroup.procs", pidStr)) {
+                        FrozenProcess fp = {.pid = pid, .origCgroup = origCg};
+                        arrpush(frozenList, fp);
+
+                        if (count < 5) {
+                            _cleanup_sds_ sds comm = readProcessComm(pid);
+                            if (count > 0) matchedNames = sdscat(matchedNames, ", ");
+                            matchedNames = sdscatsds(matchedNames, comm);
+                        }
+                        count++;
+                    } else {
+                        sdsfree(origCg);
+                    }
+                }
+            }
+        }
+        tinydir_next(&procDir);
+    }
+
+    if (count > 0) {
+        if (writeControlFile(CGROUP_ICEBOX "/cgroup.freeze", "1")) {
+            isFreezerActive = true;
+            log_info("freezer: suspended %zu target processes [%s%s]",
+                     count, matchedNames, count > 5 ? ", ..." : "");
+        }
+    }
+}
+
+static void releaseTargetedFreezer(void) {
+    if (!isFreezerActive && arrlen(frozenList) == 0) return;
+
+    writeControlFile(CGROUP_ICEBOX "/cgroup.freeze", "0");
+
+    size_t restored = 0;
+    for (int i = 0; i < arrlen(frozenList); i++) {
+        _cleanup_sds_ sds targetPath = sdsempty();
+        if (frozenList[i].origCgroup && sdslen(frozenList[i].origCgroup) > 1) {
+            targetPath = sdscatprintf(targetPath, "/sys/fs/cgroup%s/cgroup.procs", frozenList[i].origCgroup);
+        } else {
+            targetPath = sdscat(targetPath, "/sys/fs/cgroup/cgroup.procs");
+        }
+
+        _cleanup_sds_ sds pidStr = sdscatprintf(sdsempty(), "%d\n", frozenList[i].pid);
+        if (writeControlFile(targetPath, pidStr)) {
+            restored++;
+        }
+
+        sdsfree(frozenList[i].origCgroup);
+    }
+
+    arrfree(frozenList);
+    frozenList = NULL;
+    isFreezerActive = false;
+
+    rmdir(CGROUP_ICEBOX);
+    log_info("freezer: restored %zu processes to original cgroups", restored);
+}
+
+static void engageSystemState(void) {
+    log_info("enforcing power state");
+    holdPowerProfile();
+    offlineSecondaryCpus();
+    engageTargetedFreezer();
+}
+
+static void restoreSystemState(void) {
+    log_info("restoring system state");
+    releaseTargetedFreezer();
+    releaseInhibitor();
+    restoreSecondaryCpus();
+    releasePowerProfile();
+}
+
+static bool armRtcWakeAlarm(uint64_t wakeEpoch) {
+    writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0");
+    _cleanup_sds_ sds epochStr = sdscatprintf(sdsempty(), "%llu\n", (unsigned long long)wakeEpoch);
+    bool ok = writeControlFile("/sys/class/rtc/rtc0/wakealarm", epochStr);
+    return ok;
+}
+
+static bool triggerKernelSleep(bool hibernate) {
+    sync();
+    const char *state = hibernate ? "disk" : "mem";
+    log_info("entering kernel synchronous sleep state: /sys/power/state -> %s", state);
+    return writeControlFile("/sys/power/state", state);
+}
+
+static void suppressDisplayBacklight(void) { /* 
+                                             COM1: I will probably remove this function and its related code in the future. (maybe not).
+                                             my reason is that this method is kinda hack and might not work on all devices.
+                                             */
+    _cleanup_tinydir_ tinydir_dir dir;
+    if (tinydir_open(&dir, "/sys/class/backlight") < 0) return;
+
+    while (dir.has_next) {
+        tinydir_file file;
+        tinydir_readfile(&dir, &file);
+        if (file.is_dir && file.name[0] != '.') {
+            _cleanup_sds_ sds brightPath = sdscatprintf(sdsempty(), "/sys/class/backlight/%s/brightness", file.name);
+            sds currentVal = readSysfsFile(brightPath);
+            if (currentVal) {
+                sdstrim(currentVal, " \r\n\t");
+                BacklightEntry entry = {.path = sdsdup(brightPath), .origVal = currentVal};
+                arrpush(savedBacklights, entry);
+                writeControlFile(brightPath, "0");
+            }
+        }
+        tinydir_next(&dir);
+    }
+    log_info("KMS backlight brightness suppressed to zero");
+}
+
+static void restoreDisplayBacklight(void) { // Check COM1
+    for (int i = 0; i < arrlen(savedBacklights); i++) {
+        writeControlFile(savedBacklights[i].path, savedBacklights[i].origVal);
+        sdsfree(savedBacklights[i].path);
+        sdsfree(savedBacklights[i].origVal);
+    }
+    arrfree(savedBacklights);
+    savedBacklights = NULL;
+    log_info("KMS backlight brightness restored to original hardware values");
+}
+
+static bool isLidOpen(void) {
+    if (ignoreLid) {
+        return false;
+    }
+    _cleanup_tinydir_ tinydir_dir dir;
+    if (tinydir_open(&dir, "/proc/acpi/button/lid") < 0) return false;
+
+    bool openState = false;
+    while (dir.has_next) {
+        tinydir_file file;
+        tinydir_readfile(&dir, &file);
+        if (file.is_dir && file.name[0] != '.') {
+            _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/acpi/button/lid/%s/state", file.name);
+            _cleanup_sds_ sds content = readSysfsFile(path);
+            if (content) {
+                if (strcasestr(content, "open") != NULL) {
+                    openState = true;
+                }
+            }
+        }
+        tinydir_next(&dir);
+    }
+    return openState;
+}
+
+static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /* 
+                                                            In my opinion, this is the safest method to prevent elevating to the parent process's access level(su or 0 or everything you call it). 
+                                                            If you notice any issues(I mean Vulnerability) with this method, please let me know by opening an issue.
+                                                            */
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+
+    if (pid == 0) { // child
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+            log_fatal("failed to set PR_SET_NO_NEW_PRIVS");
+            _exit(126);
+        }
+
+        struct passwd *pwd = getpwuid(uid);
+        if (pwd) {
+            if (initgroups(pwd->pw_name, pwd->pw_gid) != 0 ||
+                setresgid(pwd->pw_gid, pwd->pw_gid, pwd->pw_gid) != 0 ||
+                setresuid(uid, uid, uid) != 0) {
+                _exit(126);
+            }
+            setenv("HOME", pwd->pw_dir, 1);
+            setenv("USER", pwd->pw_name, 1);
+            setenv("LOGNAME", pwd->pw_name, 1);
+            if (pwd->pw_shell) setenv("SHELL", pwd->pw_shell, 1);
+        } else {
+            if (setresgid((gid_t)uid, (gid_t)uid, (gid_t)uid) != 0 ||
+                setresuid(uid, uid, uid) != 0) {
+                _exit(126);
+            }
+        }
+
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+static pid_t spawnAsUserAsyncUnsafe(const char *cmd) {  /* 
+                                                        As its name suggests, it's considered unsafe unless you want to do something that requires sudo/su.
+                                                        execUserCmdUnsafe is false by default.
+                                                        */
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+int main(int argc, const char **argv) {
+    signal(SIGINT, handleSignal);
+    signal(SIGTERM, handleSignal);
+
+    targetUid = resolveCallerUid();
+
+    int timeoutSec = 0;
+    int wakeInSec = 0;
+    int verbose = 0;
+    const char *targetsArg = NULL;
+    const char *freezeArg = NULL;
+    const char *execUserCmd = NULL;
+    const char *whatLock = "idle:sleep:handle-lid-switch";
+    const char *whoLock = "theanine";
+
+    struct argparse_option options[] = {
+        OPT_HELP(),
+        OPT_STRING('p', "process", &targetsArg, "target pid(s) or process name(s) to monitor", NULL, 0, 0),
+        OPT_INTEGER('t', "time", &timeoutSec, "watchdog deadline in seconds", NULL, 0, 0),
+        OPT_STRING('f', "freeze", &freezeArg, "comma-separated process names to suspend in cgroup v2", NULL, 0, 0),
+        OPT_BOOLEAN(0, "offline-cores", &optOfflineCores, "offline secondary cpu cores (\x1b[1mcores 2..N\x1b[0m)", NULL, 0, 0),
+        OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule ACPI RTC wakealarm after N seconds", NULL, 0, 0),
+        OPT_STRING(0, "exec-user", &execUserCmd, "execute command under caller UID (\x1b[1munprivileged POSIX context if exec-user-unsafe is false\x1b[0m)", NULL, 0, 0),
+        OPT_BOOLEAN(0, "exec-user-unsafe", &execUserCmdUnsafe, "execute command with su", NULL, 0, 0),
+        OPT_BOOLEAN(0, "ulid", &ignoreLid, "ignore the lid open event (\x1b[1mif you have \"\x1b[31mcritical tasks\x1b[0m\x1b[1m\", or if this feature is \"\x1b[31mprone to false positives\x1b[0m\x1b[1m\" on your device, be sure to enable it\x1b[0m)", NULL, 0, 0),
+        OPT_BOOLEAN(0, "hibernate", &optHibernate, "use ACPI S4 (Hibernate) instead of S3 \x1b[1m(Suspend)\x1b[0m", NULL, 0, 0),
+        OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
+        OPT_STRING('w', "what", &whatLock, "systemd-logind inhibitor lock targets", NULL, 0, 0),
+        OPT_BOOLEAN('v', "verbose", &verbose, "enable debug level logging", NULL, 0, 0),
+        OPT_END(),
+    };
+
+    const char *usages[] = {
+        "\x1b[32mtheanine\x1b[0m [options]",
+        "\x1b[32mtheanine\x1b[0m -p 'aria2c' -t 7200 --offline-cores -f 'firefox'",
+        "\x1b[32mtheanine\x1b[0m --wake-in 10800 --exec-user 'backup.sh' -t 1800 --offline-cores",
+        NULL,
+    };
+
+    struct argparse argparse;
+    argparse_init(&argparse, options, usages, 0);
+    argparse_describe(&argparse, "\x1b[32mtheanine\x1b[0m", "\x1b[33mhardware power scaling\x1b[0m, \x1b[36mcgroup freezing\x1b[0m, and \x1b[35mRTC maintenance wake orchestrator\x1b[0m.");
+    argc = argparse_parse(&argparse, argc, argv);
+    (void)argc;
+
+    parseFreezePatterns(freezeArg);
+    parseTargets(targetsArg);
+
+    if (verbose) {
+        log_set_level(LOG_DEBUG);
+    } else {
+        log_set_level(LOG_INFO);
+    }
+
+    log_info("caller uid resolved: %u", targetUid);
+
+    if (wakeInSec > 0) {
+        uint64_t wakeEpoch = (uint64_t)time(NULL) + wakeInSec;
+        log_info("scheduling RTC wakealarm: in %ds (target epoch: %llu)", wakeInSec, (unsigned long long)wakeEpoch);
+
+        if (!armRtcWakeAlarm(wakeEpoch)) {
+            log_fatal("failed to program /sys/class/rtc/rtc0/wakealarm");
+            return 1;
+        }
+
+        if (!triggerKernelSleep(optHibernate)) {
+            log_fatal("failed to trigger kernel sleep state");
+            return 1;
+        }
+
+        log_info("ACPI wake interrupt received; resuming userspace orchestrator");
+    }
+
+    _cleanup_sds_ sds inhibitReason = sdsnew("theanine maintenance session");
+    if (timeoutSec > 0) {
+        inhibitReason = sdscatprintf(inhibitReason, " [deadline=%ds]", timeoutSec);
+    }
+
+    log_info("acquiring inhibitor lock: what='%s', who='%s'", whatLock, whoLock);
+    inhibitFd = acquireInhibitor(whatLock, whoLock, inhibitReason);
+
+    if (inhibitFd < 0) {
+        log_fatal("failed to acquire inhibitor lock: code=%d", inhibitFd);
+        return 1;
+    }
+
+    engageSystemState();
+
+    if (optSuppressDisplay) {
+        suppressDisplayBacklight();
+    }
+
+    if (execUserCmd != NULL) {
+        pid_t spawnedPid;
+        if (execUserCmdUnsafe) {
+            spawnedPid = spawnAsUserAsyncUnsafe(execUserCmd);
+        } else {
+            spawnedPid = spawnAsUserAsync(execUserCmd, targetUid);
+        }
+        if (spawnedPid > 0) {
+            log_info("spawned unprivileged task: pid=%d, uid=%u, cmd='%s'", spawnedPid, targetUid, execUserCmd);
+            addMonitoredPid(spawnedPid);
+        } else {
+            log_error("failed to spawn unprivileged task");
+        }
+    }
+
+    uint64_t startTime = time_now_ms();
+    bool hasTargets = (arrlen(monitoredList) > 0);
+    bool hasTimeout = (timeoutSec > 0);
+    bool userIntervened = false;
+
+    if (hasTargets && hasTimeout) {
+        log_info("monitoring %zu target(s) with deadline: %ds", arrlen(monitoredList), timeoutSec);
+    } else if (hasTargets) {
+        log_info("monitoring %zu active target(s) indefinitely", arrlen(monitoredList));
+    } else if (hasTimeout) {
+        log_info("watchdog timer started: %ds", timeoutSec);
+    } else {
+        log_info("awaiting interrupt signal (SIGINT/SIGTERM)");
+    }
+
+    while (isAppRunning) {
+        if (wakeInSec > 0 && isLidOpen()) {
+            log_info("ACPI lid open event detected; terminating maintenance cycle");
+            userIntervened = true;
+            break;
+        }
+
+        if (hasTargets && countActivePids() == 0) {
+            log_info("all monitored targets exited cleanly");
+            break;
+        }
+
+        if (unlikely((hasTimeout && ((time_now_ms() - startTime) >= (uint64_t)timeoutSec * 1000)))) {
+            if (hasTargets) {
+                log_warn("deadline reached (%ds); aborting hold", timeoutSec);
+            } else {
+                log_info("watchdog timeout expired (%ds)", timeoutSec);
+            }
+            break;
+        }
+
+        sleep_ms(250);
+    }
+
+    if (optSuppressDisplay) {
+        restoreDisplayBacklight();
+    }
+
+    restoreSystemState();
+
+    if (wakeInSec > 0 && !userIntervened) {
+        log_info("maintenance cycle finished without user intervention; returning to sleep");
+        triggerKernelSleep(optHibernate);
+    }
+
+    for (int i = 0; i < arrlen(freezePatterns); i++) {
+        sdsfree(freezePatterns[i]);
+    }
+    arrfree(freezePatterns);
+    arrfree(monitoredList);
+
+    log_info("orchestrator shutdown complete");
+    return 0;
+}
