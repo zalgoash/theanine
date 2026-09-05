@@ -82,7 +82,7 @@ static inline void tinydirClosep(tinydir_dir *dir) {
 #define unlikely(x)       __builtin_expect(!!(x), 0)
 
 static sds readSysfsFile(const char *path) {
-    int fd = open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
 
     sds content = sdsempty();
@@ -97,7 +97,7 @@ static sds readSysfsFile(const char *path) {
 }
 
 static bool writeControlFile(const char *path, const char *val) {
-    int fd = open(path, O_WRONLY);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return false;
     ssize_t len = (ssize_t)strlen(val);
     ssize_t written = write(fd, val, len);
