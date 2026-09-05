@@ -73,8 +73,8 @@ static bool ecoThrottled = false;
 static uint32_t baselineStapm = 25000;
 static uint32_t baselineFast = 25000;
 static uint32_t baselineSlow = 25000;
-static uint32_t minWatt = 4;
-static uint32_t maxWatt = 35;
+static const uint32_t minWatt = 4;
+static const uint32_t maxWatt = 35;
 
 static uint32_t ryzenEcoWatt = 6; 
 
