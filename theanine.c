@@ -14,6 +14,9 @@
 #include <sys/wait.h>
 #include <systemd/sd-bus.h>
 #include <sys/prctl.h>
+#include <math.h>
+#include <cpuid.h>
+#include <ryzenadj.h>
 
 #define STB_DS_IMPLEMENTATION
 #include "stb_ds.h"
@@ -61,9 +64,116 @@ static bool optSuppressDisplay = false;
 static bool execUserCmdUnsafe = false;
 static bool ignoreLid = false;
 
+uint32_t activeEcoWatts = 5;
+static ryzen_access ryzenHandle = NULL;
+static bool hardwareInspected = false;
+static bool ryzenCapable = false;
+static bool ecoThrottled = false;
+
+static uint32_t baselineStapm = 25000;
+static uint32_t baselineFast = 25000;
+static uint32_t baselineSlow = 25000;
+static uint32_t minWatt = 4;
+static uint32_t maxWatt = 35;
+
+static uint32_t ryzenEcoWatt = 6; 
+
+static void handleSignal(int sig);
+
+static void ryzenRestore(void) {
+    if (ecoThrottled && ryzenHandle) {
+        set_stapm_limit(ryzenHandle, baselineStapm);
+        set_fast_limit(ryzenHandle, baselineFast);
+        set_slow_limit(ryzenHandle, baselineSlow);
+        set_max_performance(ryzenHandle);
+        ecoThrottled = false;
+        log_info("restored CPU to default power profile (%.1fW)", baselineStapm / 1000.0f);
+    }
+}
+
+static int setRyzenEco(bool enable, uint32_t targetWatts) {
+    if (!hardwareInspected) {
+        hardwareInspected = true;
+        unsigned int regA, regB, regC, regD;
+        if (__get_cpuid(0, &regA, &regB, &regC, &regD)) {
+            bool authenticAmd = (regB == 0x68747541 && regD == 0x69746e65 && regC == 0x444d4163);
+            if (!authenticAmd) {
+                log_warn("non-amd cpu detected, eco mode is disabled");
+                ryzenCapable = false;
+                return 0;
+            }
+        }
+
+        if (geteuid() != 0) {
+            log_warn("root privileges required to manage AMD SMU, skipping");
+            ryzenCapable = false;
+            return 0;
+        }
+
+        ryzenHandle = init_ryzenadj();
+        if (!ryzenHandle) {
+            log_warn("ryzen SMU is not accessible or unsupported, skipping");
+            ryzenCapable = false;
+            return 0;
+        }
+
+        if (init_table(ryzenHandle) == 0 && refresh_table(ryzenHandle) == 0) {
+            float stapmRead = get_stapm_limit(ryzenHandle);
+            float fastRead = get_fast_limit(ryzenHandle);
+            float slowRead = get_slow_limit(ryzenHandle);
+
+            if (!isnan(stapmRead) && stapmRead >= 10.0f) {
+                baselineStapm = (uint32_t)(stapmRead * 1000.0f);
+                baselineFast = (uint32_t)(fastRead * 1000.0f);
+                baselineSlow = (uint32_t)(slowRead * 1000.0f);
+                log_info("cached factory limits: %.1fW", stapmRead);
+            } else {
+                log_warn("current reading (%.1fW) is suspiciously low. Using default fallback: %.1fW", stapmRead, baselineStapm / 1000.0f);
+            }
+        } else {
+            log_warn("could not read PM Table. Using default fallback: %.1fW", baselineStapm / 1000.0f);
+        }
+        ryzenCapable = true;
+    }
+
+    if (!ryzenCapable || !ryzenHandle) {
+        return 0;
+    }
+
+    if (!enable) {
+        if (!ecoThrottled) {
+            return 0;
+        }
+
+        ryzenRestore();
+        return 0;
+    }
+
+    if (targetWatts > 0) {
+        activeEcoWatts = targetWatts;
+    }
+    if (activeEcoWatts < minWatt) {
+        log_warn("target %dW is too low, clamping to safe 5W.", activeEcoWatts);
+        activeEcoWatts = 5;
+    } else if (activeEcoWatts > maxWatt) {
+        log_warn("target %dW is too high, clamping to 35W.", activeEcoWatts);
+        activeEcoWatts = 35;
+    }
+
+    uint32_t milliWattsCap = activeEcoWatts * 1000;
+    set_stapm_limit(ryzenHandle, milliWattsCap);
+    set_fast_limit(ryzenHandle, milliWattsCap);
+    set_slow_limit(ryzenHandle, milliWattsCap);
+    set_power_saving(ryzenHandle);
+    ecoThrottled = true;
+    log_info("cpu throttled to eco mode: %dW.", activeEcoWatts);
+    return 0;
+}
+
 static void handleSignal(int sig) {
     (void)sig;
     isAppRunning = 0;
+    ryzenRestore();
 }
 
 static inline void sdsClean(sds *targSds) {
@@ -393,6 +503,9 @@ static void offlineSecondaryCpus(void) {
             }
         }
     }
+    if (ryzenEcoWatt > 0) {
+        setRyzenEco(true, ryzenEcoWatt);
+    }
 
     if (count > 0) {
         log_info("cpu hotplug: offlined %d secondary cores (cores 0 and 1 active)", count);
@@ -408,6 +521,9 @@ static void restoreSecondaryCpus(void) {
             count++;
         }
         offlinedCpus[i] = 0;
+    }
+    if (ryzenEcoWatt > 0) {
+        setRyzenEco(false, 0);
     }
 
     if (count > 0) {
@@ -703,6 +819,7 @@ int main(int argc, const char **argv) {
         OPT_HELP(),
         OPT_STRING('p', "process", &targetsArg, "target pid(s) or process name(s) to monitor", NULL, 0, 0),
         OPT_INTEGER('t', "time", &timeoutSec, "watchdog deadline in seconds", NULL, 0, 0),
+        OPT_INTEGER('w', "watt", &ryzenEcoWatt, "selected wattage for the processor \x1b[1m(enter 0 to prevent changes - 6 as default - \"\x1b[31monly Ryzen is supported\x1b[0m\x1b[1m\", on non-Ryzen devices this value will be ignored)\x1b[0m", NULL, 0, 0),
         OPT_STRING('f', "freeze", &freezeArg, "comma-separated process names to suspend in cgroup v2", NULL, 0, 0),
         OPT_BOOLEAN(0, "offline-cores", &optOfflineCores, "offline secondary cpu cores \x1b[1m(cores 2..N)\x1b[0m", NULL, 0, 0),
         OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule ACPI RTC wakealarm after N seconds", NULL, 0, 0),
@@ -717,9 +834,9 @@ int main(int argc, const char **argv) {
     };
 
     const char *usages[] = {
-        "\x1b[32mtheanine\x1b[0m [options]",
-        "\x1b[32mtheanine\x1b[0m -p 'aria2c' -t 7200 --offline-cores -f 'firefox'",
-        "\x1b[32mtheanine\x1b[0m --wake-in 10800 --exec-user 'backup.sh' -t 1800 --offline-cores",
+        "\x1b[32m\x1b[1mtheanine\x1b[0m [options]",
+        "\x1b[32m\x1b[1mtheanine\x1b[0m -p 'aria2c' -t 7200 --offline-cores -f 'firefox'",
+        "\x1b[32m\x1b[1mtheanine\x1b[0m --wake-in 10800 --exec-user 'backup.sh' -t 1800 --offline-cores",
         NULL,
     };
 
