@@ -92,5 +92,10 @@ It's always been unclear to me why in my Linux distribution I can't have a doze 
 
 Now, one day I decided to build a S0.5 mode called theanine, named after the compound found in tea that provides alertness without raising heart rate (unlike coffeine). This state primarily affects the hardware through software tricks, such as disabling extra CPU cores and freezing power-hungry processes (like what Android's Doze feature does), among other minor tweaks. (I'll be working on it more in the future; for now, you can think of it as an experimental/fun project) and of course, you can also use the RTC wake alarm to scheduledly wake from S3 and S4 to perform a task (like a download) and then go back to sleep.
 
-
 I would be very happy if we could bring this small project to fruition with your criticism, suggestions, and support, although I doubt there's anyone here besides myself.
+
+## License
+This project is licensed under the Mozilla Public License 2.0 (MPL-2.0).
+
+> **AI Training & Data Mining Notice:**  
+> Pursuant to Article 4(3) of EU Directive 2019/790, the author explicitly reserves all rights regarding Text and Data Mining, machine learning, and AI training for this repository and its contents.
