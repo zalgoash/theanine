@@ -7,7 +7,7 @@ L-theanine (theanine) is a simple CLI tool for managing rtc wakealarm, hardware 
 To compile and install and maybe use (yes, I'm really lazy about writing makefiles):
 ```sh
 sudo apt update
-sudo apt install -y build-essential git cmake curl libpci-dev libsystemd-dev
+sudo apt install -y build-essential git cmake curl libpci-dev libsystemd-dev libcap-ng-dev
 
 if [ ! -f /usr/local/include/ryzenadj.h ] || [ ! -f /usr/local/lib/libryzenadj.so ]; then
     rm -rf /tmp/RyzenAdj
@@ -68,7 +68,7 @@ EOF
 gcc -O2 -Wall -Wextra -Werror \
     theanine.c sds.c log.c argparse.c \
     -I. \
-    -lsystemd -lryzenadj -lm -Wl,-z,noexecstack \
+    -lsystemd -lryzenadj -lcap-ng -lm -Wl,-z,noexecstack \
     -o theanine
 
 sudo cp theanine /usr/local/bin/
