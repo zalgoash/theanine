@@ -738,7 +738,7 @@ static bool isLidOpen(void) {
         tinydir_file file;
         tinydir_readfile(&dir, &file);
         if (file.is_dir && file.name[0] != '.') {
-            _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/acpi/button/lid/%s/state", file.name);
+            _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/acpi/button/lid/%s/state", file.name); // It may produce a false positive.
             _cleanup_sds_ sds content = readSysfsFile(path);
             if (content) {
                 if (strcasestr(content, "open") != NULL) {
@@ -876,7 +876,11 @@ int main(int argc, const char **argv) {
         }
 
         if (!triggerKernelSleep(optHibernate)) {
-            log_fatal("failed to trigger kernel sleep state");
+            if (optHibernate == 1) {
+                log_fatal("failed to trigger kernel sleep state (It's very likely that your swap space is not sufficient, to enter this mode, make sure your swap space is adequate by running swapon --show)"); // disk
+            } else {
+                log_fatal("failed to trigger kernel sleep state"); // mem
+            }
             return 1;
         }
 
