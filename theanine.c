@@ -776,7 +776,8 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
             setenv("LOGNAME", pwd->pw_name, 1);
             if (pwd->pw_shell) setenv("SHELL", pwd->pw_shell, 1);
         } else {
-            if (setresgid((gid_t)uid, (gid_t)uid, (gid_t)uid) != 0 ||
+            if (setgroups(0, NULL) != 0 ||
+                setresgid((gid_t)uid, (gid_t)uid, (gid_t)uid) != 0 ||
                 setresuid(uid, uid, uid) != 0) {
                 _exit(126);
             }
