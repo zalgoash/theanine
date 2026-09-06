@@ -828,7 +828,7 @@ int main(int argc, const char **argv) {
         OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule ACPI RTC wakealarm after N seconds", NULL, 0, 0),
         OPT_STRING(0, "exec-user", &execUserCmd, "execute command under caller UID \x1b[1m(unprivileged POSIX context if exec-user-unsafe is false)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "exec-user-unsafe", &execUserCmdUnsafe, "execute command with su", NULL, 0, 0),
-        OPT_BOOLEAN(0, "ulid", &ignoreLid, "ignore the lid open event \x1b[1m(if you have \"\x1b[31mcritical tasks\x1b[0m\x1b[1m\", or if this feature is \"\x1b[31mprone to false positives\x1b[0m\x1b[1m\" on your device, be sure to enable it)\x1b[0m", NULL, 0, 0),
+        OPT_BOOLEAN(0, "ignore-lid", &ignoreLid, "ignore the lid open event \x1b[1m(if you have \"\x1b[31mcritical tasks\x1b[0m\x1b[1m\", or if this feature is \"\x1b[31mprone to false positives\x1b[0m\x1b[1m\" on your device, be sure to enable it)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "hibernate", &optHibernate, "use ACPI S4 \x1b[1m(Hibernate)\x1b[0m instead of S3 \x1b[1m(Suspend)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
         OPT_STRING('w', "what", &whatLock, "systemd-logind inhibitor lock targets", NULL, 0, 0),
