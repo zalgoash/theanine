@@ -786,6 +786,8 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); /* 
                                                          It's probably possible to carry out shell injection attacks,
                                                          but answer this question, which idiot would carry out shell injection attacks on themselves?
+                                                         Based on the threat model, this variable is captured directly from the user by the tool without any filtering, and this function is only meant to execute it.
+                                                         If the user wants to do something wrong, they can do it in the shell environment rather than in the program.
                                                          */
         _exit(127);
     }
