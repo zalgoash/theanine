@@ -97,7 +97,7 @@ theanine
     --wake-in=<int>       schedule ACPI RTC wakealarm after N seconds
     --exec-user=<str>     execute command under caller UID (unprivileged POSIX context if exec-user-unsafe is false)
     --exec-user-unsafe    execute command with su
-    --ulid                ignore the lid open event (if you have "critical tasks", or if this feature is "prone to false positives" on your device, be sure to enable it)
+    --ignore-lid          ignore the lid open event (if you have "critical tasks", or if this feature is "prone to false positives" on your device, be sure to enable it)
     --hibernate           use ACPI S4 (Hibernate) instead of S3 (Suspend)
     --suppress-display    force KMS backlight brightness to 0 on resume (Beta)
     -w, --what=<str>      systemd-logind inhibitor lock targets
