@@ -17,6 +17,7 @@
 #include <math.h>
 #include <cpuid.h>
 #include <ryzenadj.h>
+#include <cap-ng.h>
 
 #define STB_DS_IMPLEMENTATION
 #include "stb_ds.h"
@@ -755,33 +756,27 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
                                                             In my opinion, this is the safest method to prevent elevating to the parent process's access level(su or 0 or everything you call it). 
                                                             If you notice any issues(I mean Vulnerability) with this method, please let me know by opening an issue.
                                                             */
+    struct passwd *pwd = getpwuid(uid);
+    if (!pwd) return -1;
+
     pid_t pid = fork();
     if (pid < 0) return -1;
 
     if (pid == 0) { // child
-        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-            log_fatal("failed to set PR_SET_NO_NEW_PRIVS");
+        capng_clear(CAPNG_SELECT_BOTH);
+        if (capng_change_id(pwd->pw_uid, pwd->pw_gid, CAPNG_INIT_SUPP_GRP | CAPNG_CLEAR_BOUNDING) < 0) {
             _exit(126);
         }
 
-        struct passwd *pwd = getpwuid(uid);
-        if (pwd) {
-            if (initgroups(pwd->pw_name, pwd->pw_gid) != 0 ||
-                setresgid(pwd->pw_gid, pwd->pw_gid, pwd->pw_gid) != 0 ||
-                setresuid(uid, uid, uid) != 0) {
-                _exit(126);
-            }
-            setenv("HOME", pwd->pw_dir, 1);
-            setenv("USER", pwd->pw_name, 1);
-            setenv("LOGNAME", pwd->pw_name, 1);
-            if (pwd->pw_shell) setenv("SHELL", pwd->pw_shell, 1);
-        } else {
-            if (setgroups(0, NULL) != 0 ||
-                setresgid((gid_t)uid, (gid_t)uid, (gid_t)uid) != 0 ||
-                setresuid(uid, uid, uid) != 0) {
-                _exit(126);
-            }
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+            _exit(126);
         }
+
+        setenv("HOME", pwd->pw_dir, 1);
+        setenv("USER", pwd->pw_name, 1);
+        setenv("LOGNAME", pwd->pw_name, 1);
+        setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
+        if (pwd->pw_shell && pwd->pw_shell[0]) setenv("SHELL", pwd->pw_shell, 1);
 
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); /* 
                                                          It's probably possible to carry out shell injection attacks,
