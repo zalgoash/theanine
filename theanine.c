@@ -30,6 +30,7 @@
 
 #define MAX_CPUS 256
 #define CGROUP_ICEBOX "/sys/fs/cgroup/theanine_icebox" // maybe the bast name?.
+#define APP_NAME "theanine"
 
 typedef struct {
     pid_t pid;
@@ -460,8 +461,8 @@ static void holdPowerProfile(void) {
                                    &reply,
                                    "sss",
                                    "power-saver",
-                                   "theanine",
-                                   "theanine");
+                                   APP_NAME,
+                                   APP_NAME);
         if (r >= 0) {
             sd_bus_message_read(reply, "u", &ppdCookie);
             sd_bus_message_unref(reply);
@@ -816,7 +817,7 @@ int main(int argc, const char **argv) {
     const char *freezeArg = NULL;
     const char *execUserCmd = NULL;
     const char *whatLock = "idle:sleep:handle-lid-switch";
-    const char *whoLock = "theanine";
+    const char *whoLock = APP_NAME;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -837,15 +838,15 @@ int main(int argc, const char **argv) {
     };
 
     const char *usages[] = {
-        "\x1b[32m\x1b[1mtheanine\x1b[0m [options]",
-        "\x1b[32m\x1b[1mtheanine\x1b[0m -p 'aria2c' -t 7200 --offline-cores -f 'firefox'",
-        "\x1b[32m\x1b[1mtheanine\x1b[0m --wake-in 10800 --exec-user 'backup.sh' -t 1800 --offline-cores",
+        "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m [options]",
+        "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m -p 'aria2c' -t 7200 --offline-cores -f 'firefox'",
+        "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m --wake-in 10800 --exec-user 'backup.sh' -t 1800 --offline-cores",
         NULL,
     };
 
     struct argparse argparse;
     argparse_init(&argparse, options, usages, 0);
-    argparse_describe(&argparse, "\x1b[32mtheanine\x1b[0m", "\x1b[33mhardware power scaling\x1b[0m, \x1b[36mcgroup freezing\x1b[0m, and \x1b[35mRTC maintenance wake orchestrator\x1b[0m.");
+    argparse_describe(&argparse, "\x1b[32m" APP_NAME "\x1b[0m", "\x1b[33mhardware power scaling\x1b[0m, \x1b[36mcgroup freezing\x1b[0m, and \x1b[35mRTC maintenance wake orchestrator\x1b[0m.");
     argc = argparse_parse(&argparse, argc, argv);
     (void)argc;
 
