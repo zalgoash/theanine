@@ -32,6 +32,22 @@
 #define CGROUP_ICEBOX "/sys/fs/cgroup/theanine_icebox" // maybe the bast name?.
 #define APP_NAME "theanine"
 
+#define TRIGGER_KERNEL_SLEEP_OR_FAIL(opt)                                      \
+    do {                                                                       \
+        int _opt = (opt);                                                      \
+        if (!triggerKernelSleep(_opt)) {                                       \
+            if (_opt == 1) {                                                   \
+                log_fatal("failed to trigger kernel sleep state "              \
+                          "(It's very likely that your swap space is not "     \
+                          "sufficient, to enter this mode, make sure your "    \
+                          "swap space is adequate by running swapon --show)"); \
+            } else {                                                           \
+                log_fatal("failed to trigger kernel sleep state");             \
+            }                                                                  \
+            return 1;                                                          \
+        }                                                                      \
+    } while (0)
+
 typedef struct {
     pid_t pid;
     sds origCgroup;
@@ -65,6 +81,7 @@ static bool optHibernate = false;
 // static bool optSuppressDisplay = false;
 static bool execUserCmdUnsafe = false;
 static bool ignoreLid = false;
+static bool allTasksAreDone = false;
 
 uint32_t activeEcoWatts = 5;
 static ryzen_access ryzenHandle = NULL;
@@ -446,6 +463,53 @@ static void releaseInhibitor(void) {
         log_info("inhibitor lock released: fd=%d", inhibitFd);
         inhibitFd = -1;
     }
+}
+
+static bool isOtherProcessInhibited(const char *who) {
+    if (!who) return false;
+
+    sd_bus *bus = NULL;
+    sd_bus_message *reply = NULL;
+    sd_bus_error error = SD_BUS_ERROR_NULL;
+    bool found = false;
+    pid_t my_pid = getpid();
+
+    int r = sd_bus_open_system(&bus);
+    if (r < 0) {
+        log_error("sd_bus_open_system failed: %d", r);
+        return false;
+    }
+
+    r = sd_bus_call_method(bus,
+                           "org.freedesktop.login1",
+                           "/org/freedesktop/login1",
+                           "org.freedesktop.login1.Manager",
+                           "ListInhibitors",
+                           &error,
+                           &reply,
+                           NULL);
+    if (r < 0) {
+        log_error("ListInhibitors failed: %s", error.message);
+        sd_bus_error_free(&error);
+        sd_bus_unref(bus);
+        return false;
+    }
+
+    if (sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "(ssssuu)") >= 0) {
+        const char *what, *item_who, *why, *mode;
+        uint32_t uid, pid;
+
+        while (sd_bus_message_read(reply, "(ssssuu)", &what, &item_who, &why, &mode, &uid, &pid) > 0) {
+            if (item_who && strcmp(item_who, who) == 0 && pid != (uint32_t)my_pid) {
+                found = true;
+                break;
+            }
+        }
+    }
+
+    sd_bus_message_unref(reply);
+    sd_bus_unref(bus);
+    return found;
 }
 
 static void holdPowerProfile(void) {
@@ -874,14 +938,7 @@ int main(int argc, const char **argv) {
             return 1;
         }
 
-        if (!triggerKernelSleep(optHibernate)) {
-            if (optHibernate == 1) {
-                log_fatal("failed to trigger kernel sleep state (It's very likely that your swap space is not sufficient, to enter this mode, make sure your swap space is adequate by running swapon --show)"); // disk
-            } else {
-                log_fatal("failed to trigger kernel sleep state"); // mem
-            }
-            return 1;
-        }
+        TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
 
         log_info("ACPI wake interrupt received; resuming userspace orchestrator");
     }
@@ -913,10 +970,18 @@ int main(int argc, const char **argv) {
             spawnedPid = spawnAsUserAsync(execUserCmd, targetUid);
         }
         if (spawnedPid > 0) {
-            log_info("spawned unprivileged task: pid=%d, uid=%u, cmd='%s'", spawnedPid, targetUid, execUserCmd);
+            if (execUserCmdUnsafe) {
+                log_info("spawned privileged task: pid=%d, uid=%u, cmd='%s'", spawnedPid, targetUid, execUserCmd);
+            } else {
+                log_info("spawned unprivileged task: pid=%d, uid=%u, cmd='%s'", spawnedPid, targetUid, execUserCmd);
+            }
             addMonitoredPid(spawnedPid);
         } else {
-            log_error("failed to spawn unprivileged task");
+            if (execUserCmdUnsafe) {
+                log_error("failed to spawn privileged task");
+            } else {
+                log_error("failed to spawn unprivileged task");
+            }
         }
     }
 
@@ -953,6 +1018,11 @@ int main(int argc, const char **argv) {
             } else {
                 log_info("watchdog timeout expired (%ds)", timeoutSec);
             }
+            if (isOtherProcessInhibited(whoLock) == false) {
+                allTasksAreDone = true;
+            } else {
+                log_info("sleep canceled: another process is actively inhibiting under '%s'", whoLock);
+            }
             break;
         }
 
@@ -965,9 +1035,9 @@ int main(int argc, const char **argv) {
 
     restoreSystemState();
 
-    if (wakeInSec > 0 && !userIntervened) {
-        log_info("maintenance cycle finished without user intervention; returning to sleep");
-        triggerKernelSleep(optHibernate);
+    if ((wakeInSec > 0 && !userIntervened) || (allTasksAreDone && !isLidOpen())) {
+        log_info("maintenance cycle finished; returning to sleep");
+        TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
     }
 
     for (int i = 0; i < arrlen(freezePatterns); i++) {
