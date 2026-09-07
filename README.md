@@ -101,7 +101,6 @@ theanine
     --exec-user-unsafe    execute command with su
     --ignore-lid          ignore the lid open event (if you have "critical tasks", or if this feature is "prone to false positives" on your device, be sure to enable it)
     --hibernate           use ACPI S4 (Hibernate) instead of S3 (Suspend)
-    --suppress-display    force KMS backlight brightness to 0 on resume (Beta)
     -w, --what=<str>      systemd-logind inhibitor lock targets
     -v, --verbose         enable debug level logging
 hardware power scaling, cgroup freezing, and RTC maintenance wake orchestrator.
