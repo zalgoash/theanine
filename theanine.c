@@ -57,11 +57,11 @@ static uid_t targetUid = 1000;
 
 static sds *freezePatterns = NULL;
 static MonitoredTarget *monitoredList = NULL;
-static BacklightEntry *savedBacklights = NULL;
+// static BacklightEntry *savedBacklights = NULL;
 
 static bool optOfflineCores = false;
 static bool optHibernate = false;
-static bool optSuppressDisplay = false;
+// static bool optSuppressDisplay = false;
 static bool execUserCmdUnsafe = false;
 static bool ignoreLid = false;
 
@@ -691,41 +691,41 @@ static bool triggerKernelSleep(bool hibernate) {
     return writeControlFile("/sys/power/state", state);
 }
 
-static void suppressDisplayBacklight(void) { /* 
-                                             COM1: I will probably remove this function and its related code in the future. (maybe not).
-                                             my reason is that this method is kinda hack and might not work on all devices.
-                                             */
-    _cleanup_tinydir_ tinydir_dir dir;
-    if (tinydir_open(&dir, "/sys/class/backlight") < 0) return;
+// static void suppressDisplayBacklight(void) { /* 
+//                                              COM1: I will probably remove this function and its related code in the future. (maybe not).
+//                                              my reason is that this method is kinda hack and might not work on all devices.
+//                                              */
+//     _cleanup_tinydir_ tinydir_dir dir;
+//     if (tinydir_open(&dir, "/sys/class/backlight") < 0) return;
 
-    while (dir.has_next) {
-        tinydir_file file;
-        tinydir_readfile(&dir, &file);
-        if (file.is_dir && file.name[0] != '.') {
-            _cleanup_sds_ sds brightPath = sdscatprintf(sdsempty(), "/sys/class/backlight/%s/brightness", file.name);
-            sds currentVal = readSysfsFile(brightPath);
-            if (currentVal) {
-                sdstrim(currentVal, " \r\n\t");
-                BacklightEntry entry = {.path = sdsdup(brightPath), .origVal = currentVal};
-                arrpush(savedBacklights, entry);
-                writeControlFile(brightPath, "0");
-            }
-        }
-        tinydir_next(&dir);
-    }
-    log_info("KMS backlight brightness suppressed to zero");
-}
+//     while (dir.has_next) {
+//         tinydir_file file;
+//         tinydir_readfile(&dir, &file);
+//         if (file.is_dir && file.name[0] != '.') {
+//             _cleanup_sds_ sds brightPath = sdscatprintf(sdsempty(), "/sys/class/backlight/%s/brightness", file.name);
+//             sds currentVal = readSysfsFile(brightPath);
+//             if (currentVal) {
+//                 sdstrim(currentVal, " \r\n\t");
+//                 BacklightEntry entry = {.path = sdsdup(brightPath), .origVal = currentVal};
+//                 arrpush(savedBacklights, entry);
+//                 writeControlFile(brightPath, "0");
+//             }
+//         }
+//         tinydir_next(&dir);
+//     }
+//     log_info("KMS backlight brightness suppressed to zero");
+// }
 
-static void restoreDisplayBacklight(void) { // Check COM1
-    for (int i = 0; i < arrlen(savedBacklights); i++) {
-        writeControlFile(savedBacklights[i].path, savedBacklights[i].origVal);
-        sdsfree(savedBacklights[i].path);
-        sdsfree(savedBacklights[i].origVal);
-    }
-    arrfree(savedBacklights);
-    savedBacklights = NULL;
-    log_info("KMS backlight brightness restored to original hardware values");
-}
+// static void restoreDisplayBacklight(void) { // Check COM1
+//     for (int i = 0; i < arrlen(savedBacklights); i++) {
+//         writeControlFile(savedBacklights[i].path, savedBacklights[i].origVal);
+//         sdsfree(savedBacklights[i].path);
+//         sdsfree(savedBacklights[i].origVal);
+//     }
+//     arrfree(savedBacklights);
+//     savedBacklights = NULL;
+//     log_info("KMS backlight brightness restored to original hardware values");
+// }
 
 static bool isLidOpen(void) {
     if (ignoreLid) {
@@ -830,7 +830,7 @@ int main(int argc, const char **argv) {
         OPT_BOOLEAN(0, "exec-user-unsafe", &execUserCmdUnsafe, "execute command with su", NULL, 0, 0),
         OPT_BOOLEAN(0, "ignore-lid", &ignoreLid, "ignore the lid open event \x1b[1m(if you have \"\x1b[31mcritical tasks\x1b[0m\x1b[1m\", or if this feature is \"\x1b[31mprone to false positives\x1b[0m\x1b[1m\" on your device, be sure to enable it)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "hibernate", &optHibernate, "use ACPI S4 \x1b[1m(Hibernate)\x1b[0m instead of S3 \x1b[1m(Suspend)\x1b[0m", NULL, 0, 0),
-        OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
+        // OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
         OPT_STRING('w', "what", &whatLock, "systemd-logind inhibitor lock targets", NULL, 0, 0),
         OPT_BOOLEAN('v', "verbose", &verbose, "enable debug level logging", NULL, 0, 0),
         OPT_END(),
@@ -900,9 +900,9 @@ int main(int argc, const char **argv) {
 
     engageSystemState();
 
-    if (optSuppressDisplay) {
-        suppressDisplayBacklight();
-    }
+    // if (optSuppressDisplay) {
+    //     suppressDisplayBacklight();
+    // }
 
     if (execUserCmd != NULL) {
         pid_t spawnedPid;
@@ -958,9 +958,9 @@ int main(int argc, const char **argv) {
         sleep_ms(250);
     }
 
-    if (optSuppressDisplay) {
-        restoreDisplayBacklight();
-    }
+    // if (optSuppressDisplay) {
+    //     restoreDisplayBacklight();
+    // }
 
     restoreSystemState();
 
