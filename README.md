@@ -2,6 +2,8 @@
 
 L-theanine (theanine) is a simple CLI tool for managing rtc wakealarm, hardware power scaling, cgroup freezing and sleep management.
 
+[![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-0060DF?style=flat&logo=mozilla&logoColor=white&labelColor=202124)](https://opensource.org/licenses/MPL-2.0)
+
 ## usage
 
 To compile and install and maybe use (yes, I'm really lazy about writing makefiles):
