@@ -945,6 +945,8 @@ int main(int argc, const char **argv) {
                 sleep_ms(250);
             }
             TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
+        } else {
+            TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
         }
 
         log_info("ACPI wake interrupt received; resuming userspace orchestrator");
