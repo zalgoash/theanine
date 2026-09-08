@@ -81,7 +81,7 @@ static bool optHibernate = false;
 // static bool optSuppressDisplay = false;
 static bool execUserCmdUnsafe = false;
 static bool ignoreLid = false;
-static bool allTasksAreDone = false;
+static int allTasksAreDone = 0;
 
 uint32_t activeEcoWatts = 5;
 static ryzen_access ryzenHandle = NULL;
@@ -472,7 +472,7 @@ static bool isOtherProcessInhibited(const char *who) {
     sd_bus_message *reply = NULL;
     sd_bus_error error = SD_BUS_ERROR_NULL;
     bool found = false;
-    pid_t my_pid = getpid();
+    pid_t myPid = getpid();
 
     int r = sd_bus_open_system(&bus);
     if (r < 0) {
@@ -500,7 +500,7 @@ static bool isOtherProcessInhibited(const char *who) {
         uint32_t uid, pid;
 
         while (sd_bus_message_read(reply, "(ssssuu)", &what, &item_who, &why, &mode, &uid, &pid) > 0) {
-            if (item_who && strcmp(item_who, who) == 0 && pid != (uint32_t)my_pid) {
+            if (item_who && strcmp(item_who, who) == 0 && pid != (uint32_t)myPid) {
                 found = true;
                 break;
             }
@@ -882,6 +882,7 @@ int main(int argc, const char **argv) {
     const char *execUserCmd = NULL;
     const char *whatLock = "idle:sleep:handle-lid-switch";
     const char *whoLock = APP_NAME;
+    bool amITheFirstProc = !isOtherProcessInhibited(whoLock);
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -956,7 +957,11 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
-    engageSystemState();
+    if (isOtherProcessInhibited(whoLock) == false && amITheFirstProc) {
+        engageSystemState();
+    } else {
+        log_warn("one or more additional active theanine processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process");
+    }
 
     // if (optSuppressDisplay) {
     //     suppressDisplayBacklight();
@@ -1019,7 +1024,7 @@ int main(int argc, const char **argv) {
                 log_info("watchdog timeout expired (%ds)", timeoutSec);
             }
             if (isOtherProcessInhibited(whoLock) == false) {
-                allTasksAreDone = true;
+                allTasksAreDone++; // 1
             } else {
                 log_info("sleep canceled: another process is actively inhibiting under '%s'", whoLock);
             }
@@ -1033,9 +1038,20 @@ int main(int argc, const char **argv) {
     //     restoreDisplayBacklight();
     // }
 
-    restoreSystemState();
+    if (isOtherProcessInhibited(whoLock) == false && amITheFirstProc) {
+        restoreSystemState();
+    } else if (isOtherProcessInhibited(whoLock) == true && amITheFirstProc) {
+        while (isOtherProcessInhibited(whoLock)) {
+            log_info("waiting for the other process(es) locked by theanine to finish their work ...");
+            sleep_ms(250);
+        }
+        restoreSystemState();
+        allTasksAreDone++; // 1 or 2
+    } else {
+        releaseInhibitor();
+    }
 
-    if ((wakeInSec > 0 && !userIntervened) || (allTasksAreDone && !isLidOpen())) {
+    if ((wakeInSec > 0 && !userIntervened) || ((allTasksAreDone > 0) && (!isLidOpen()))) {
         log_info("maintenance cycle finished; returning to sleep");
         TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
     }
