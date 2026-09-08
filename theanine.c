@@ -960,7 +960,7 @@ int main(int argc, const char **argv) {
     if (isOtherProcessInhibited(whoLock) == false && amITheFirstProc) {
         engageSystemState();
     } else {
-        log_warn("one or more additional active theanine processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process");
+        log_warn("one or more additional active theanine processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process / freeze and offline-cores and ... is ignored for newer processes");
     }
 
     // if (optSuppressDisplay) {
