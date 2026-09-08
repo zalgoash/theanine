@@ -742,6 +742,19 @@ static void restoreSystemState(void) {
     releasePowerProfile();
 }
 
+static bool isRtcWakeAlarmSet(void) {
+    _cleanup_sds_ sds content = readSysfsFile("/sys/class/rtc/rtc0/wakealarm");
+    if (!content || sdslen(content) == 0) {
+        return false;
+    }
+    char *endptr = NULL;
+    unsigned long long alarmEpoch = strtoull(content, &endptr, 10);
+    if (endptr == content || alarmEpoch == 0) {
+        return false;
+    }
+    return (alarmEpoch > (unsigned long long)time(NULL));
+}
+
 static bool armRtcWakeAlarm(uint64_t wakeEpoch) {
     writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0");
     _cleanup_sds_ sds epochStr = sdscatprintf(sdsempty(), "%llu\n", (unsigned long long)wakeEpoch);
@@ -930,7 +943,7 @@ int main(int argc, const char **argv) {
 
     log_info("caller uid resolved: %u", targetUid);
 
-    if (wakeInSec > 0) {
+    if (wakeInSec > 0 && !isRtcWakeAlarmSet()) {
         uint64_t wakeEpoch = (uint64_t)time(NULL) + wakeInSec;
         log_info("scheduling RTC wakealarm: in %ds (target epoch: %llu)", wakeInSec, (unsigned long long)wakeEpoch);
 
@@ -954,6 +967,9 @@ int main(int argc, const char **argv) {
 
         BypassSleep:
         log_info("ACPI wake interrupt received; resuming userspace orchestrator");
+    } else if (wakeInSec > 0 && isRtcWakeAlarmSet()) {
+        log_fatal("a live RTC wake alarm was detected and the program stops to avoid interference (If the alarm was set by another theanine process, make sure you specify the next alarm in the --exec-user section of the same alarm as the previous one. By placing the nearer alarms first in the shell script's execution, you can arrange them sequentially so they fire in order without any issues)");
+        return 1;
     }
 
     _cleanup_sds_ sds inhibitReason = sdsnew("theanine maintenance session");
