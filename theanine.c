@@ -850,6 +850,7 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
             _exit(126);
         }
 
+        clearenv();
         setenv("HOME", pwd->pw_dir, 1);
         setenv("USER", pwd->pw_name, 1);
         setenv("LOGNAME", pwd->pw_name, 1);
