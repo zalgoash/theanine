@@ -868,7 +868,7 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
     return pid;
 }
 
-static pid_t spawnAsUserAsyncUnsafe(const char *cmd) {  /* 
+static pid_t spawnAsUserAsyncUnsafe(const char *cmd) {  /*
                                                         As its name suggests, it's considered unsafe unless you want to do something that requires sudo/su.
                                                         execUserCmdUnsafe is false by default.
                                                         */
@@ -954,7 +954,7 @@ int main(int argc, const char **argv) {
         }
 
         if (isOtherProcessInhibited(whoLock) == true) {
-            log_info("waiting for the other process(es) locked by theanine to finish their work ...");
+            log_info("waiting for the other process(es) locked by " APP_NAME " to finish their work ...");
             while (isOtherProcessInhibited(whoLock)) {
                 if (unlikely((uint64_t)time(NULL) >= wakeEpoch)) {
                     goto BypassSleep;
@@ -969,11 +969,11 @@ int main(int argc, const char **argv) {
         BypassSleep:
         log_info("ACPI wake interrupt received; resuming userspace orchestrator");
     } else if (wakeInSec > 0 && isRtcWakeAlarmSet()) {
-        log_fatal("a live RTC wake alarm was detected and the program stops to avoid interference (If the alarm was set by another theanine process, make sure you specify the next alarm in the --exec-user section of the same alarm as the previous one. By placing the nearer alarms first in the shell script's execution, you can arrange them sequentially so they fire in order without any issues)");
+        log_fatal("a live RTC wake alarm was detected and the program stops to avoid interference (If the alarm was set by another " APP_NAME " process, make sure you specify the next alarm in the --exec-user section of the same alarm as the previous one. By placing the nearer alarms first in the shell script's execution, you can arrange them sequentially so they fire in order without any issues)");
         return 1;
     }
 
-    _cleanup_sds_ sds inhibitReason = sdsnew("theanine maintenance session");
+    _cleanup_sds_ sds inhibitReason = sdsnew(APP_NAME " maintenance session");
     if (timeoutSec > 0) {
         inhibitReason = sdscatprintf(inhibitReason, " [deadline=%ds]", timeoutSec);
     }
@@ -989,7 +989,7 @@ int main(int argc, const char **argv) {
     if (isOtherProcessInhibited(whoLock) == false && amITheFirstProc) {
         engageSystemState();
     } else {
-        log_warn("one or more additional active theanine processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process / freeze and offline-cores and ... is ignored for newer processes");
+        log_warn("one or more additional active " APP_NAME " processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process / freeze and offline-cores and ... is ignored for newer processes");
     }
 
     // if (optSuppressDisplay) {
