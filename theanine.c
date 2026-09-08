@@ -939,9 +939,12 @@ int main(int argc, const char **argv) {
             return 1;
         }
 
-        if (isOtherProcessInhibited(whoLock) == true) { // I must check that wakeEpoch is not smaller than waiting time
+        if (isOtherProcessInhibited(whoLock) == true) {
             log_info("waiting for the other process(es) locked by theanine to finish their work ...");
             while (isOtherProcessInhibited(whoLock)) {
+                if (unlikely((uint64_t)time(NULL) >= wakeEpoch)) {
+                    goto BypassSleep;
+                }
                 sleep_ms(250);
             }
             TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
@@ -949,6 +952,7 @@ int main(int argc, const char **argv) {
             TRIGGER_KERNEL_SLEEP_OR_FAIL(optHibernate);
         }
 
+        BypassSleep:
         log_info("ACPI wake interrupt received; resuming userspace orchestrator");
     }
 
