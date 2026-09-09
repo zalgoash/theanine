@@ -896,7 +896,11 @@ int main(int argc, const char **argv) {
     const char *execUserCmd = NULL;
     const char *whatLock = "idle:sleep:handle-lid-switch";
     const char *whoLock = APP_NAME;
-    bool amITheFirstProc = !isOtherProcessInhibited(whoLock);
+    int amITheFirstProc = !isOtherProcessInhibited(whoLock); /*
+                                                              From here to the start of main there can be a race condition or deadlock point.
+                                                              Try to always place amITheFirstProc close to main. Of course, this is all theoretical; no user would call multi theanine functions at the same time that fast—but this issue does come up in automation scripts.
+                                                              I add an optional argument so you can manually set amITheFirstProc to true/false for a process.
+                                                              */
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -910,6 +914,7 @@ int main(int argc, const char **argv) {
         OPT_BOOLEAN(0, "exec-user-unsafe", &execUserCmdUnsafe, "execute command with su", NULL, 0, 0),
         OPT_BOOLEAN(0, "ignore-lid", &ignoreLid, "ignore the lid open event \x1b[1m(if you have \"\x1b[31mcritical tasks\x1b[0m\x1b[1m\", or if this feature is \"\x1b[31mprone to false positives\x1b[0m\x1b[1m\" on your device, be sure to enable it)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "hibernate", &optHibernate, "use ACPI S4 \x1b[1m(Hibernate)\x1b[0m instead of S3 \x1b[1m(Suspend)\x1b[0m", NULL, 0, 0),
+        OPT_BOOLEAN(0, "first-proc", &amITheFirstProc, "you force theanine so that it think/doesn't think \x1b[1m(first-proc/no-first-proc)\x1b[0m it's the first process \x1b[1m(the first process controls the other theanine processes; use this when you're using theanine in complex scripts and worried that the race condition might occur within microseconds)\x1b[0m", NULL, 0, 0),
         // OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
         OPT_STRING('w', "what", &whatLock, "systemd-logind inhibitor lock targets", NULL, 0, 0),
         OPT_BOOLEAN('v', "verbose", &verbose, "enable debug level logging", NULL, 0, 0),
