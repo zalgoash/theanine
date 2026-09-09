@@ -19,6 +19,7 @@
 #include <ryzenadj.h>
 #include <cap-ng.h>
 #include <sys/file.h>
+#include <inttypes.h>
 
 #define STB_DS_IMPLEMENTATION
 #include "stb_ds.h"
@@ -85,6 +86,7 @@ static bool execUserCmdUnsafe = false;
 static bool ignoreLid = false;
 static int allTasksAreDone = 0;
 
+// for ryzen
 uint32_t activeEcoWatts = 5;
 static ryzen_access ryzenHandle = NULL;
 static bool hardwareInspected = false;
@@ -97,83 +99,140 @@ static uint32_t baselineSlow = 25000;
 static const uint32_t minWatt = 4;
 static const uint32_t maxWatt = 35;
 
-static uint32_t ryzenEcoWatt = 0; 
+static uint32_t ryzenAIntelEcoWatt = 0;
+
+// for intel
+static bool intelCapable = false;
+static uint64_t baselinePl1Uw = 0;
+static uint64_t baselinePl2Uw = 0;
+static bool hasPl2Constraint = false;
 
 static void handleSignal(int sig);
+static bool writeControlFile(const char *path, const char *val);
+static sds readSysfsFile(const char *path);
 
-static void ryzenRestore(void) {
-    if (ecoThrottled && ryzenHandle) {
+static void ryzenAIntelRestore(void) {
+    if (!ecoThrottled) {
+        return;
+    }
+    if (ryzenHandle) {
         set_stapm_limit(ryzenHandle, baselineStapm);
         set_fast_limit(ryzenHandle, baselineFast);
         set_slow_limit(ryzenHandle, baselineSlow);
         set_max_performance(ryzenHandle);
         ecoThrottled = false;
         log_info("restored CPU to default power profile (%.1fW)", baselineStapm / 1000.0f);
+    } else if (intelCapable) {
+        char buf[32];
+        if (baselinePl1Uw > 0) {
+            snprintf(buf, sizeof(buf), "%" PRIu64 "\n", baselinePl1Uw);
+            writeControlFile("/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw", buf);
+        }
+        if (hasPl2Constraint && baselinePl2Uw > 0) {
+            snprintf(buf, sizeof(buf), "%" PRIu64 "\n", baselinePl2Uw);
+            writeControlFile("/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw", buf);
+        }
+        ecoThrottled = false;
+        log_info("restored CPU to default power profile (%.1fW)", (double)baselinePl1Uw / 1000000.0);
     }
 }
 
-static int setRyzenEco(bool enable, uint32_t targetWatts) {
+static int setRyzenAIntelEco(bool enable, uint32_t targetWatts) {
     if (!hardwareInspected) {
         hardwareInspected = true;
         unsigned int regA, regB, regC, regD;
         if (__get_cpuid(0, &regA, &regB, &regC, &regD)) {
             bool authenticAmd = (regB == 0x68747541 && regD == 0x69746e65 && regC == 0x444d4163);
-            if (!authenticAmd) {
-                log_warn("non-amd cpu detected, eco mode is disabled");
+            bool authenticIntel = (regB == 0x756e6547 && regD == 0x49656e69 && regC == 0x6c65746e);
+            if (!authenticAmd && !authenticIntel) {
+                log_warn("unsupported cpu detected, eco mode is disabled");
                 ryzenCapable = false;
+                intelCapable = false;
                 return 0;
             }
-        }
-
-        if (geteuid() != 0) {
-            log_warn("root privileges required to manage AMD SMU, skipping");
-            ryzenCapable = false;
-            return 0;
-        }
-
-        ryzenHandle = init_ryzenadj();
-        if (!ryzenHandle) {
-            log_warn("ryzen SMU is not accessible or unsupported, skipping");
-            ryzenCapable = false;
-            return 0;
-        }
-
-        if (init_table(ryzenHandle) == 0 && refresh_table(ryzenHandle) == 0) {
-            float stapmRead = get_stapm_limit(ryzenHandle);
-            float fastRead = get_fast_limit(ryzenHandle);
-            float slowRead = get_slow_limit(ryzenHandle);
-
-            if (!isnan(stapmRead) && stapmRead >= 10.0f) {
-                baselineStapm = (uint32_t)(stapmRead * 1000.0f);
-                baselineFast = (uint32_t)(fastRead * 1000.0f);
-                baselineSlow = (uint32_t)(slowRead * 1000.0f);
-                log_info("cached factory limits: %.1fW", stapmRead);
-            } else {
-                log_warn("current reading (%.1fW) is suspiciously low. Using default fallback: %.1fW", stapmRead, baselineStapm / 1000.0f);
+            if (geteuid() != 0) {
+                log_warn("root privileges required to manage CPU power limits, skipping");
+                ryzenCapable = false;
+                intelCapable = false;
+                return 0;
             }
-        } else {
-            log_warn("could not read PM Table. Using default fallback: %.1fW", baselineStapm / 1000.0f);
-        }
-        ryzenCapable = true;
-    }
+            if (authenticAmd) {
+                ryzenHandle = init_ryzenadj();
+                if (!ryzenHandle) {
+                    log_warn("ryzen SMU is not accessible or unsupported, skipping");
+                    ryzenCapable = false;
+                    return 0;
+                }
+                if (init_table(ryzenHandle) == 0 && refresh_table(ryzenHandle) == 0) {
+                    float stapmRead = get_stapm_limit(ryzenHandle);
+                    float fastRead = get_fast_limit(ryzenHandle);
+                    float slowRead = get_slow_limit(ryzenHandle);
+                    if (!isnan(stapmRead) && stapmRead >= 10.0f) {
+                        baselineStapm = (uint32_t)(stapmRead * 1000.0f);
+                        baselineFast = (uint32_t)(fastRead * 1000.0f);
+                        baselineSlow = (uint32_t)(slowRead * 1000.0f);
+                        log_info("cached factory limits: %.1fW", stapmRead);
+                    } else {
+                        log_warn("current reading (%.1fW) is suspiciously low. Using default fallback: %.1fW", stapmRead, baselineStapm / 1000.0f);
+                    }
+                } else {
+                    log_warn("could not read PM Table. Using default fallback: %.1fW", baselineStapm / 1000.0f);
+                }
+                ryzenCapable = true;
+            } else if (authenticIntel) {
+                const char *basePath = "/sys/class/powercap/intel-rapl/intel-rapl:0";
+                const char *pl1Path = "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw";
+                const char *pl2Path = "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw";
 
-    if (!ryzenCapable || !ryzenHandle) {
+                if (access(basePath, F_OK) != 0) {
+                    log_warn("intel-rapl sysfs interface missing, skipping");
+                    intelCapable = false;
+                    return 0;
+                }
+
+                sds rawPl1 = readSysfsFile(pl1Path);
+                if (!rawPl1) {
+                    log_warn("could not read baseline PL1 from sysfs");
+                    intelCapable = false;
+                    return 0;
+                }
+
+                baselinePl1Uw = strtoull(rawPl1, NULL, 10);
+                sdsfree(rawPl1);
+
+                if (baselinePl1Uw == 0) {
+                    log_warn("invalid zero PL1 baseline read from sysfs");
+                    intelCapable = false;
+                    return 0;
+                }
+                if (access(pl2Path, F_OK) == 0) {
+                    sds rawPl2 = readSysfsFile(pl2Path);
+                    if (rawPl2) {
+                        baselinePl2Uw = strtoull(rawPl2, NULL, 10);
+                        sdsfree(rawPl2);
+                        if (baselinePl2Uw > 0) {
+                            hasPl2Constraint = true;
+                        }
+                    }
+                }
+                log_info("cached factory limits: %.1fW", (double)baselinePl1Uw / 1000000.0);
+                intelCapable = true;
+            }
+        }
+    }
+    if (!intelCapable && (!ryzenCapable || !ryzenHandle)) {
         return 0;
     }
-
     if (!enable) {
         if (!ecoThrottled) {
             return 0;
         }
-
-        ryzenRestore();
+        ryzenAIntelRestore();
         return 0;
     }
-
     if (targetWatts > 0) {
         activeEcoWatts = targetWatts;
     }
-
     if (!unsafe) {
         if (activeEcoWatts < minWatt) {
             log_warn("target %dW is too low, clamping to safe 5W", activeEcoWatts);
@@ -183,12 +242,23 @@ static int setRyzenEco(bool enable, uint32_t targetWatts) {
             activeEcoWatts = 35;
         }
     }
-
-    uint32_t milliWattsCap = activeEcoWatts * 1000;
-    set_stapm_limit(ryzenHandle, milliWattsCap);
-    set_fast_limit(ryzenHandle, milliWattsCap);
-    set_slow_limit(ryzenHandle, milliWattsCap);
-    set_power_saving(ryzenHandle);
+    if (intelCapable) {
+        uint64_t microWattsCap = (uint64_t)activeEcoWatts * 1000000ULL;
+        char buf[32];
+        int len = snprintf(buf, sizeof(buf), "%" PRIu64 "\n", microWattsCap);
+        if (len > 0 && (size_t)len < sizeof(buf)) {
+            writeControlFile("/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw", buf);
+            if (hasPl2Constraint) {
+                writeControlFile("/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw", buf);
+            }
+        }
+    } else if (ryzenCapable && ryzenHandle) {
+        uint32_t milliWattsCap = activeEcoWatts * 1000;
+        set_stapm_limit(ryzenHandle, milliWattsCap);
+        set_fast_limit(ryzenHandle, milliWattsCap);
+        set_slow_limit(ryzenHandle, milliWattsCap);
+        set_power_saving(ryzenHandle);
+    }
     ecoThrottled = true;
     log_info("cpu throttled to eco mode: %dW", activeEcoWatts);
     return 0;
@@ -197,8 +267,8 @@ static int setRyzenEco(bool enable, uint32_t targetWatts) {
 static void handleSignal(int sig) {
     (void)sig;
     isAppRunning = 0;
-    if (ryzenEcoWatt > 0) {
-        ryzenRestore();
+    if (ryzenAIntelEcoWatt > 0) {
+        ryzenAIntelRestore();
     }
 }
 
@@ -576,8 +646,8 @@ static void offlineSecondaryCpus(void) {
             }
         }
     }
-    if (ryzenEcoWatt > 0) {
-        setRyzenEco(true, ryzenEcoWatt);
+    if (ryzenAIntelEcoWatt > 0) {
+        setRyzenAIntelEco(true, ryzenAIntelEcoWatt);
     }
 
     if (count > 0) {
@@ -595,8 +665,8 @@ static void restoreSecondaryCpus(void) {
         }
         offlinedCpus[i] = 0;
     }
-    if (ryzenEcoWatt > 0) {
-        setRyzenEco(false, 0);
+    if (ryzenAIntelEcoWatt > 0) {
+        setRyzenAIntelEco(false, 0);
     }
 
     if (count > 0) {
@@ -908,7 +978,7 @@ int main(int argc, const char **argv) {
         OPT_HELP(),
         OPT_STRING('p', "process", &targetsArg, "target pid(s) or process name(s) to monitor", NULL, 0, 0),
         OPT_INTEGER('t', "time", &timeoutSec, "watchdog deadline in seconds", NULL, 0, 0),
-        OPT_INTEGER(0, "watt", &ryzenEcoWatt, "selected wattage for the processor \x1b[1m(enter 0 to prevent changes - 0 as default - \"\x1b[31monly Ryzen is supported\x1b[0m\x1b[1m\", on non-Ryzen devices this value will be ignored)\x1b[0m", NULL, 0, 0),
+        OPT_INTEGER(0, "watt", &ryzenAIntelEcoWatt, "selected wattage for the processor \x1b[1m(enter 0 to prevent changes - 0 as default - \"\x1b[31monly Ryzen(amd)/Intel is supported\x1b[0m\x1b[1m\", on non-Ryzen/Intel devices this value will be ignored)\x1b[0m", NULL, 0, 0),
         OPT_STRING('f', "freeze", &freezeArg, "comma-separated process names to suspend in cgroup v2", NULL, 0, 0),
         OPT_BOOLEAN(0, "offline-cores", &optOfflineCores, "offline secondary cpu cores \x1b[1m(cores 2..N - enable this to use watt)\x1b[0m", NULL, 0, 0),
         OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule ACPI RTC wakealarm after N seconds", NULL, 0, 0),
@@ -945,8 +1015,8 @@ int main(int argc, const char **argv) {
         log_set_level(LOG_INFO);
     }
 
-    if (ryzenEcoWatt > 0 && optOfflineCores == false) { // ignore eco mode when optOfflineCores is false
-        ryzenEcoWatt = 0;
+    if (ryzenAIntelEcoWatt > 0 && optOfflineCores == false) { // ignore eco mode when optOfflineCores is false
+        ryzenAIntelEcoWatt = 0;
     }
 
     log_info("caller uid resolved: %u", targetUid);
