@@ -94,7 +94,7 @@ theanine
     -h, --help            show this help message and exit
     -p, --process=<str>   target pid(s) or process name(s) to monitor
     -t, --time=<int>      watchdog deadline in seconds
-    --watt=<int>          selected wattage for the processor (enter 0 to prevent changes - 0 as default - "only Ryzen is supported", on non-Ryzen devices this value will be ignored)
+    --watt=<int>          selected wattage for the processor (enter 0 to prevent changes - 0 as default - "only Ryzen(amd)/Intel is supported", on non-Ryzen/Intel devices this value will be ignored)
     -f, --freeze=<str>    comma-separated process names to suspend in cgroup v2
     --offline-cores       offline secondary cpu cores (cores 2..N - enable this to use watt)
     --wake-in=<int>       schedule ACPI RTC wakealarm after N seconds
@@ -102,6 +102,7 @@ theanine
     --exec-user-unsafe    execute command with su
     --ignore-lid          ignore the lid open event (if you have "critical tasks", or if this feature is "prone to false positives" on your device, be sure to enable it)
     --hibernate           use ACPI S4 (Hibernate) instead of S3 (Suspend)
+    --unsafe              a series of safety limits, such as minimum and maximum wattage, are disabled ("at your own risk")
     -w, --what=<str>      systemd-logind inhibitor lock targets
     -v, --verbose         enable debug level logging
 hardware power scaling, cgroup freezing, and RTC maintenance wake orchestrator.
