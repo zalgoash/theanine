@@ -78,6 +78,7 @@ static MonitoredTarget *monitoredList = NULL;
 
 static bool optOfflineCores = false;
 static bool optHibernate = false;
+static bool unsafe = false;
 // static bool optSuppressDisplay = false;
 static bool execUserCmdUnsafe = false;
 static bool ignoreLid = false;
@@ -171,12 +172,15 @@ static int setRyzenEco(bool enable, uint32_t targetWatts) {
     if (targetWatts > 0) {
         activeEcoWatts = targetWatts;
     }
-    if (activeEcoWatts < minWatt) {
-        log_warn("target %dW is too low, clamping to safe 5W", activeEcoWatts);
-        activeEcoWatts = 5;
-    } else if (activeEcoWatts > maxWatt) {
-        log_warn("target %dW is too high, clamping to 35W", activeEcoWatts);
-        activeEcoWatts = 35;
+
+    if (!unsafe) {
+        if (activeEcoWatts < minWatt) {
+            log_warn("target %dW is too low, clamping to safe 5W", activeEcoWatts);
+            activeEcoWatts = 5;
+        } else if (activeEcoWatts > maxWatt) {
+            log_warn("target %dW is too high, clamping to 35W", activeEcoWatts);
+            activeEcoWatts = 35;
+        }
     }
 
     uint32_t milliWattsCap = activeEcoWatts * 1000;
@@ -916,6 +920,7 @@ int main(int argc, const char **argv) {
         OPT_BOOLEAN(0, "hibernate", &optHibernate, "use ACPI S4 \x1b[1m(Hibernate)\x1b[0m instead of S3 \x1b[1m(Suspend)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "first-proc", &amITheFirstProc, "you force theanine so that it think/doesn't think \x1b[1m(first-proc/no-first-proc)\x1b[0m it's the first process \x1b[1m(the first process controls the other theanine processes; use this when you're using theanine in complex scripts and worried that the race condition might occur within microseconds)\x1b[0m", NULL, 0, 0),
         // OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
+        OPT_BOOLEAN(0, "unsafe", &unsafe, "a series of safety limits, such as minimum and maximum wattage, are disabled \x1b[1m(\"\x1b[31mat your own risk\x1b[0m\x1b[1m\")\x1b[0m", NULL, 0, 0),
         OPT_STRING('w', "what", &whatLock, "systemd-logind inhibitor lock targets", NULL, 0, 0),
         OPT_BOOLEAN('v', "verbose", &verbose, "enable debug level logging", NULL, 0, 0),
         OPT_END(),
