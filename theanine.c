@@ -18,6 +18,7 @@
 #include <cpuid.h>
 #include <ryzenadj.h>
 #include <cap-ng.h>
+#include <sys/file.h>
 
 #define STB_DS_IMPLEMENTATION
 #include "stb_ds.h"
@@ -900,11 +901,8 @@ int main(int argc, const char **argv) {
     const char *execUserCmd = NULL;
     const char *whatLock = "idle:sleep:handle-lid-switch";
     const char *whoLock = APP_NAME;
-    int amITheFirstProc = !isOtherProcessInhibited(whoLock); /*
-                                                              From here to the start of main there can be a race condition or deadlock point.
-                                                              Try to always place amITheFirstProc close to main. Of course, this is all theoretical; no user would call multi theanine functions at the same time that fast—but this issue does come up in automation scripts.
-                                                              I add an optional argument so you can manually set amITheFirstProc to true/false for a process.
-                                                              */
+    int lockFd = open("/run/lock/" APP_NAME ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    int amITheFirstProc = (lockFd >= 0 && flock(lockFd, LOCK_EX | LOCK_NB) == 0);
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -918,7 +916,6 @@ int main(int argc, const char **argv) {
         OPT_BOOLEAN(0, "exec-user-unsafe", &execUserCmdUnsafe, "execute command with su", NULL, 0, 0),
         OPT_BOOLEAN(0, "ignore-lid", &ignoreLid, "ignore the lid open event \x1b[1m(if you have \"\x1b[31mcritical tasks\x1b[0m\x1b[1m\", or if this feature is \"\x1b[31mprone to false positives\x1b[0m\x1b[1m\" on your device, be sure to enable it)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "hibernate", &optHibernate, "use ACPI S4 \x1b[1m(Hibernate)\x1b[0m instead of S3 \x1b[1m(Suspend)\x1b[0m", NULL, 0, 0),
-        OPT_BOOLEAN(0, "first-proc", &amITheFirstProc, "you force theanine so that it think/doesn't think \x1b[1m(first-proc/no-first-proc)\x1b[0m it's the first process \x1b[1m(the first process controls the other theanine processes; use this when you're using theanine in complex scripts and worried that the race condition might occur within microseconds)\x1b[0m", NULL, 0, 0),
         // OPT_BOOLEAN(0, "suppress-display", &optSuppressDisplay, "force KMS backlight brightness to 0 on resume \x1b[1m(Beta)\x1b[0m", NULL, 0, 0),
         OPT_BOOLEAN(0, "unsafe", &unsafe, "a series of safety limits, such as minimum and maximum wattage, are disabled \x1b[1m(\"\x1b[31mat your own risk\x1b[0m\x1b[1m\")\x1b[0m", NULL, 0, 0),
         OPT_STRING('w', "what", &whatLock, "systemd-logind inhibitor lock targets", NULL, 0, 0),
@@ -996,7 +993,7 @@ int main(int argc, const char **argv) {
         return 1;
     }
 
-    if (isOtherProcessInhibited(whoLock) == false && amITheFirstProc) {
+    if (amITheFirstProc) {
         engageSystemState();
     } else {
         log_warn("one or more additional active " APP_NAME " processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process / freeze and offline-cores and ... is ignored for newer processes");
@@ -1100,6 +1097,10 @@ int main(int argc, const char **argv) {
     }
     arrfree(freezePatterns);
     arrfree(monitoredList);
+
+    if (lockFd >= 0) {
+        close(lockFd);
+    }
 
     log_info("orchestrator shutdown complete");
     return 0;
