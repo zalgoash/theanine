@@ -1147,8 +1147,8 @@ int main(int argc, const char **argv) {
     if (isOtherProcessInhibited(whoLock) == false && amITheFirstProc) {
         restoreSystemState();
     } else if (isOtherProcessInhibited(whoLock) == true && amITheFirstProc) {
+        log_info("waiting for the other process(es) locked by theanine to finish their work ...");
         while (isOtherProcessInhibited(whoLock)) {
-            log_info("waiting for the other process(es) locked by theanine to finish their work ...");
             sleep_ms(250);
         }
         restoreSystemState();
