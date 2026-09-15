@@ -75,7 +75,7 @@ Now, one day I decided to build a S0.5 mode called theanine, named after the com
 
 I would be very happy if we could bring this small project to fruition with your criticism, suggestions, and support, although I doubt there's anyone here besides myself.
 
-## Runtime security and maintenance
+## Runtime safety and maintenance
 It's true that I'm a very lazy person in many things, but security and threat-model understanding are one of my red lines. FD's are non-inheritable by default, and before a fork, cap-ng strips absolute root access from the child process unless the user specifies --exec-user-unsafe, and some other minor details.
 
 but of course nothing is 100% secure and absolute security is an illusion. So if you have any suggestions, requests, or bug reports regarding this, please be sure to send them to me in the issues section.
