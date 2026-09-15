@@ -1,3 +1,137 @@
+#if defined(ANDROID)
+/*
+	theanine-android section
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/reboot.h>
+#include "sds.h"
+#include "argparse.h"
+#include "log.h"
+
+#ifndef APP_NAME
+#define APP_NAME "theanine-android"
+#endif
+
+static inline void sdsClean(sds *s) {
+    if (s && *s) {
+        sdsfree(*s);
+        *s = NULL;
+    }
+}
+
+#define _cleanup_sds_ __attribute__((cleanup(sdsClean)))
+
+static sds readSysfsFile(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+    
+    char buf[128];
+    sds result = sdsempty();
+    if (fgets(buf, sizeof(buf), f)) {
+        result = sdscat(result, buf);
+        sdstrim(result, "\r\n ");
+    } else {
+        sdsfree(result);
+        result = NULL;
+    }
+    fclose(f);
+    return result;
+}
+
+static bool writeControlFile(const char *path, const char *val) {
+    FILE *f = fopen(path, "w");
+    if (!f) return false;
+    
+    size_t len = strlen(val);
+    size_t written = fwrite(val, 1, len, f);
+    fclose(f);
+    return (written == len);
+}
+
+static bool isRtcWakeAlarmSet(void) {
+    _cleanup_sds_ sds content = readSysfsFile("/sys/class/rtc/rtc0/wakealarm");
+    if (!content || sdslen(content) == 0) {
+        return false;
+    }
+    char *endptr = NULL;
+    unsigned long long alarmEpoch = strtoull(content, &endptr, 10);
+    if (endptr == content || alarmEpoch == 0) {
+        return false;
+    }
+    return (alarmEpoch > (unsigned long long)time(NULL));
+}
+
+static bool armRtcWakeAlarm(uint64_t wakeEpoch) { /*
+												  This feature has not yet been fully tested on Android / is currently under review;
+												  however, some older SoCs do not support this feature.
+												  */
+    writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0");
+    _cleanup_sds_ sds epochStr = sdscatprintf(sdsempty(), "%llu\n", (unsigned long long)wakeEpoch);
+    bool ok = writeControlFile("/sys/class/rtc/rtc0/wakealarm", epochStr);
+    return ok;
+}
+
+int main(int argc, const char **argv) {
+    int wakeInSec = 0;
+
+    struct argparse_option options[] = {
+        OPT_HELP(),
+        OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule RTC wakealarm after N seconds", NULL, 0, 0),
+        OPT_END(),
+    };
+
+    const char *usages[] = {
+        "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m --wake-in <seconds>",
+        "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m <seconds>",
+        NULL,
+    };
+
+    struct argparse argparse;
+    argparse_init(&argparse, options, usages, 0);
+    argparse_describe(&argparse, "\x1b[32m" APP_NAME "\x1b[0m", "scheduled RTC wake-up and system power-off");
+    argc = argparse_parse(&argparse, argc, argv);
+
+    if (wakeInSec <= 0 && argc > 0) {
+        wakeInSec = atoi(argv[0]);
+    }
+
+    if (wakeInSec <= 0) {
+        log_fatal("invalid or missing wake-in duration");
+        return 1;
+    }
+
+    if (isRtcWakeAlarmSet()) {
+        log_fatal("a live RTC wake alarm was detected; aborting to avoid interference");
+        return 1;
+    }
+
+    uint64_t wakeEpoch = (uint64_t)time(NULL) + (uint64_t)wakeInSec;
+    log_info("scheduling RTC wakealarm: in %ds (target epoch: %llu)", wakeInSec, (unsigned long long)wakeEpoch);
+
+    if (!armRtcWakeAlarm(wakeEpoch)) {
+        log_fatal("failed to program /sys/class/rtc/rtc0/wakealarm");
+        return 1;
+    }
+
+    log_info("RTC wakealarm set successfully; powering off system");
+    sync();
+    reboot(RB_POWER_OFF);
+
+    return 0;
+}
+
+#else
+/*
+	theanine-linux section
+*/
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +166,7 @@
 
 #define MAX_CPUS 256
 #define CGROUP_ICEBOX "/sys/fs/cgroup/theanine_icebox" // maybe the bast name?.
-#define APP_NAME "theanine"
+#define APP_NAME "theanine-linux"
 
 #define TRIGGER_KERNEL_SLEEP_OR_FAIL(opt)                                      \
     do {                                                                       \
@@ -1175,3 +1309,5 @@ int main(int argc, const char **argv) {
     log_info("orchestrator shutdown complete");
     return 0;
 }
+
+#endif
