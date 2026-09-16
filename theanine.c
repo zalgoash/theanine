@@ -1091,19 +1091,6 @@ static pid_t spawnAsUserAsyncUnsafe(const char *cmd) {  /*
     return pid;
 }
 
-int dropUnneededCaps() {
-    if (ryzenAIntelEcoWatt <= 0) { // if limited, ryzenadj will run into problems (only in /dev/mem mode)
-        capng_clear(CAPNG_SELECT_BOTH);
-        capng_update(CAPNG_ADD, CAPNG_EFFECTIVE | CAPNG_PERMITTED,
-                                CAP_DAC_OVERRIDE);
-        if (capng_apply(CAPNG_SELECT_BOTH)) {
-            log_fatal("failed to apply capng");
-            return 1;
-        }
-    }
-    return 0;
-}
-
 int main(int argc, const char **argv) {
     signal(SIGINT, handleSignal);
     signal(SIGTERM, handleSignal);
@@ -1152,12 +1139,6 @@ int main(int argc, const char **argv) {
     argparse_describe(&argparse, "\x1b[32m" APP_NAME "\x1b[0m", "\x1b[33mhardware power scaling\x1b[0m, \x1b[36mcgroup freezing\x1b[0m, and \x1b[35mRTC maintenance wake orchestrator\x1b[0m.");
     argc = argparse_parse(&argparse, argc, argv);
     (void)argc;
-
-    if (!unsafe) {
-        if (dropUnneededCaps() != 0) {
-            return 1;
-        }
-    }
 
     parseFreezePatterns(freezeArg);
     parseTargets(targetsArg);
