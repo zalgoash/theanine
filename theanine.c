@@ -194,10 +194,10 @@ typedef struct {
     bool reportedExit;
 } MonitoredTarget;
 
-typedef struct {
-    sds path;
-    sds origVal;
-} BacklightEntry;
+//typedef struct {
+//    sds path;
+//    sds origVal;
+//} BacklightEntry;
 
 static volatile sig_atomic_t isAppRunning = 1;
 static int inhibitFd = -1;
@@ -464,7 +464,7 @@ static bool checkPidActive(pid_t pid) {
         _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/stat", pid);
         _cleanup_sds_ sds statContent = readSysfsFile(path);
         if (statContent) {
-            char *paren = strrchr(statContent, ')');
+            const char *paren = strrchr(statContent, ')');
             bool isZombie = (paren && paren[1] == ' ' && paren[2] == 'Z');
             return !isZombie;
         }
