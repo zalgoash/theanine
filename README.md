@@ -28,6 +28,7 @@ gcc -O2 -Wall -Wextra -Werror \
     theanine.c sds.c log.c argparse.c \
     -I. \
     -lsystemd -lryzenadj -lcap-ng -lm -Wl,-z,noexecstack \
+    -flto -s -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection -fPIE -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack -fwrapv \
     -o theanine
 
 sudo cp theanine /usr/local/bin/
