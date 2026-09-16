@@ -212,12 +212,12 @@ static sds *freezePatterns = NULL;
 static MonitoredTarget *monitoredList = NULL;
 // static BacklightEntry *savedBacklights = NULL;
 
-static bool optOfflineCores = false;
-static bool optHibernate = false;
-static bool unsafe = false;
+static int optOfflineCores = false;
+static int optHibernate = false;
+static int unsafe = false;
 // static bool optSuppressDisplay = false;
-static bool execUserCmdUnsafe = false;
-static bool ignoreLid = false;
+static int execUserCmdUnsafe = false;
+static int ignoreLid = false;
 static int allTasksAreDone = 0;
 
 // for ryzen
@@ -413,7 +413,7 @@ static inline void sdsClean(sds *targSds) {
     }
 }
 static inline void tinydirClosep(tinydir_dir *dir) {
-    if (dir && dir->has_next) tinydir_close(dir);
+    if (dir) tinydir_close(dir);
 }
 
 #define _cleanup_tinydir_ __attribute__((cleanup(tinydirClosep)))
