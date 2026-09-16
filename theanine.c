@@ -179,6 +179,18 @@ static bool armRtcWakeAlarm(uint64_t wakeEpoch) { /*
 }
 
 int main(int argc, const char **argv) {
+	/*
+	In the Android version, the RTC wakealarm mechanism is completely different.
+	In the Linux version, the alarm only wakes the device from S1 through S4,
+	but waking it from S5 to S0 is a total headache.
+	On laptops, computers, and Linux servers...
+	for example, I personally set a BIOS password on my laptop, and it powers on but requires the password to boot.
+	Also, the procedure for running a shell script at boot can vary between distributions and is not reliable.
+	Now, back to the Android topic:
+	  here, the device actually enters S5, reboots, and the script in /data/adb/service.d that you specified is executed (you must have Magisk or kernelsu),
+	  and the script deletes itself before doing anything so it doesn't run again on subsequent restarts.
+	  Also, this execution has high privileges, so you need to be careful about what you're running.
+	*/
     int wakeInSec = 0;
     int timeoutSec = 0;
     int cancelTaskOpt = false;
