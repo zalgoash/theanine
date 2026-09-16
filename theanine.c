@@ -15,10 +15,14 @@
 #include "sds.h"
 #include "argparse.h"
 #include "log.h"
+#include <sys/stat.h>
+#include <errno.h>
 
-#ifndef APP_NAME
 #define APP_NAME "theanine-android"
-#endif
+
+#define SERVICE_DIR "/data/adb/service.d"
+#define SCRIPT_NAME "theanine_rtc.sh"
+#define SCRIPT_PATH SERVICE_DIR "/" SCRIPT_NAME
 
 static inline void sdsClean(sds *s) {
     if (s && *s) {
@@ -56,6 +60,101 @@ static bool writeControlFile(const char *path, const char *val) {
     return (written == len);
 }
 
+int deployOneshotScript(const char *cmd, int timeoutSec) {
+    if (timeoutSec < 0) {
+        log_error("invalid timeout value: %d", timeoutSec);
+        return -1;
+    }
+
+    if (access(SCRIPT_PATH, F_OK) == 0) {
+        log_error("target script already exists: %s", SCRIPT_PATH);
+        return -1;
+    }
+
+    if (!cmd || strlen(cmd) == 0) {
+        log_error("empty command provided"); // double check for sure
+        return -1;
+    }
+
+    struct stat st;
+    if (stat(SERVICE_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (mkdir(SERVICE_DIR, 0755) != 0 && errno != EEXIST) {
+            log_error("failed to create %s: %s", SERVICE_DIR, strerror(errno));
+            return -1;
+        }
+    }
+
+    _cleanup_sds_ sds scriptContent = sdsempty();
+    scriptContent = sdscat(scriptContent, "#!/system/bin/sh\n");
+    scriptContent = sdscat(scriptContent, "rm -f \"$0\"\n\n");
+
+    if (timeoutSec > 0) {
+        scriptContent = sdscatprintf(scriptContent, "timeout=%d\n", timeoutSec);
+        scriptContent = sdscat(scriptContent, "while [ \"$(getprop sys.boot_completed)\" != \"1\" ] && [ $timeout -gt 0 ]; do\n");
+        scriptContent = sdscat(scriptContent, "    sleep 1\n");
+        scriptContent = sdscat(scriptContent, "    timeout=$((timeout - 1))\n");
+        scriptContent = sdscat(scriptContent, "done\n\n");
+        scriptContent = sdscat(scriptContent, "[ \"$(getprop sys.boot_completed)\" = \"1\" ] || exit 1\n\n");
+    } else {
+        scriptContent = sdscat(scriptContent, "while [ \"$(getprop sys.boot_completed)\" != \"1\" ]; do\n");
+        scriptContent = sdscat(scriptContent, "    sleep 1\n");
+        scriptContent = sdscat(scriptContent, "done\n\n");
+    }
+
+    scriptContent = sdscat(scriptContent, cmd);
+    scriptContent = sdscat(scriptContent, "\n");
+
+    _cleanup_sds_ sds tempPath = sdscatprintf(sdsempty(), "%s/.tmp_%s", SERVICE_DIR, SCRIPT_NAME);
+
+    if (!writeControlFile(tempPath, scriptContent)) {
+        log_error("failed to write to %s", tempPath);
+        unlink(tempPath);
+        return -1;
+    }
+
+    if (chmod(tempPath, 0755) != 0) {
+        log_warn("failed to set chmod 0755: %s", strerror(errno));
+    }
+
+    if (rename(tempPath, SCRIPT_PATH) != 0) {
+        log_error("failed to rename to %s: %s", SCRIPT_PATH, strerror(errno));
+        unlink(tempPath);
+        return -1;
+    }
+
+    sync();
+
+    return 0;
+}
+
+int cancelTask(void) {
+    int status = 0;
+
+    if (access("/sys/class/rtc/rtc0/wakealarm", F_OK) == 0) {
+        if (!writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0")) {
+            log_error("failed to clear rtc wakealarm");
+            status = -1;
+        }
+    }
+
+    if (access(SCRIPT_PATH, F_OK) == 0) {
+        if (unlink(SCRIPT_PATH) != 0) {
+            log_error("failed to remove script: %s", SCRIPT_PATH);
+            status = -1;
+        }
+    }
+
+    _cleanup_sds_ sds tempPath = sdscatprintf(sdsempty(), "%s/.tmp_%s", SERVICE_DIR, SCRIPT_NAME);
+    if (access(tempPath, F_OK) == 0) {
+        unlink(tempPath);
+    }
+
+    sync();
+
+    log_info("canceled successfully");
+    return status;
+}
+
 static bool isRtcWakeAlarmSet(void) {
     _cleanup_sds_ sds content = readSysfsFile("/sys/class/rtc/rtc0/wakealarm");
     if (!content || sdslen(content) == 0) {
@@ -81,10 +180,16 @@ static bool armRtcWakeAlarm(uint64_t wakeEpoch) { /*
 
 int main(int argc, const char **argv) {
     int wakeInSec = 0;
+    int timeoutSec = 0;
+    int cancelTaskOpt = false;
+    const char *execUserCmd = NULL;
 
     struct argparse_option options[] = {
         OPT_HELP(),
+        OPT_INTEGER('t', "time", &timeoutSec, "script deadline in seconds", NULL, 0, 0),
         OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule RTC wakealarm after N seconds", NULL, 0, 0),
+        OPT_STRING(0, "exec-user", &execUserCmd, "execute one-shot command with service.d after the first boot", NULL, 0, 0),
+        OPT_BOOLEAN('c', "cancel", &cancelTaskOpt, "cancel RTC wakealarm and service.d command", NULL, 0, 0),
         OPT_END(),
     };
 
@@ -96,21 +201,30 @@ int main(int argc, const char **argv) {
 
     struct argparse argparse;
     argparse_init(&argparse, options, usages, 0);
-    argparse_describe(&argparse, "\x1b[32m" APP_NAME "\x1b[0m", "scheduled RTC wake-up and system power-off");
+    argparse_describe(&argparse, "\x1b[32m" APP_NAME "\x1b[0m", "scheduled RTC wake-up, execute command with service.d and system power-off");
     argc = argparse_parse(&argparse, argc, argv);
 
+    if (cancelTaskOpt) {
+    	return cancelTask();
+    }
+    
     if (wakeInSec <= 0 && argc > 0) {
         wakeInSec = atoi(argv[0]);
     }
 
     if (wakeInSec <= 0) {
         log_fatal("invalid or missing wake-in duration");
-        return 1;
+        return -1;
     }
 
+    if (geteuid() != 0) {
+        log_error("root privileges required");
+        return -1;
+    }
+    
     if (isRtcWakeAlarmSet()) {
         log_fatal("a live RTC wake alarm was detected; aborting to avoid interference");
-        return 1;
+        return -1;
     }
 
     uint64_t wakeEpoch = (uint64_t)time(NULL) + (uint64_t)wakeInSec;
@@ -118,9 +232,13 @@ int main(int argc, const char **argv) {
 
     if (!armRtcWakeAlarm(wakeEpoch)) {
         log_fatal("failed to program /sys/class/rtc/rtc0/wakealarm");
-        return 1;
+        return -1;
     }
 
+    if (execUserCmd != NULL) {
+    	deployOneshotScript(execUserCmd, timeoutSec);
+    }
+    
     log_info("RTC wakealarm set successfully; powering off system");
     sync();
     reboot(RB_POWER_OFF);
@@ -180,7 +298,7 @@ int main(int argc, const char **argv) {
             } else {                                                           \
                 log_fatal("failed to trigger kernel sleep state");             \
             }                                                                  \
-            return 1;                                                          \
+            return -1;                                                          \
         }                                                                      \
     } while (0)
 
@@ -1161,7 +1279,7 @@ int main(int argc, const char **argv) {
 
         if (!armRtcWakeAlarm(wakeEpoch)) {
             log_fatal("failed to program /sys/class/rtc/rtc0/wakealarm");
-            return 1;
+            return -1;
         }
 
         if (isOtherProcessInhibited(whoLock) == true) {
@@ -1181,7 +1299,7 @@ int main(int argc, const char **argv) {
         log_info("ACPI wake interrupt received; resuming userspace orchestrator");
     } else if (wakeInSec > 0 && isRtcWakeAlarmSet()) {
         log_fatal("a live RTC wake alarm was detected and the program stops to avoid interference (If the alarm was set by another " APP_NAME " process, make sure you specify the next alarm in the --exec-user section of the same alarm as the previous one. By placing the nearer alarms first in the shell script's execution, you can arrange them sequentially so they fire in order without any issues)");
-        return 1;
+        return -1;
     }
 
     _cleanup_sds_ sds inhibitReason = sdsnew(APP_NAME " maintenance session");
@@ -1194,7 +1312,7 @@ int main(int argc, const char **argv) {
 
     if (inhibitFd < 0) {
         log_fatal("failed to acquire inhibitor lock: code=%d", inhibitFd);
-        return 1;
+        return -1;
     }
 
     if (amITheFirstProc) {
