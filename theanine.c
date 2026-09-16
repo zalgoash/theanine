@@ -3,11 +3,6 @@
 	theanine-android section
 */
 
-#if defined(ANDROID)
-/*
-	theanine-android section
-*/
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
