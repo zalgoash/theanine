@@ -190,6 +190,7 @@ int main(int argc, const char **argv) {
 	  here, the device actually enters S5, reboots, and the script in /data/adb/service.d that you specified is executed (you must have Magisk or kernelsu),
 	  and the script deletes itself before doing anything so it doesn't run again on subsequent restarts.
 	  Also, this execution has high privileges, so you need to be careful about what you're running.
+      And you should be aware that the /data partition may be encrypted until the password is entered, so it's best to not touch this partition.
 	*/
     int wakeInSec = 0;
     int timeoutSec = 0;
