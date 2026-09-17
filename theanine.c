@@ -30,11 +30,19 @@ static inline void sdsClean(sds *s) {
         *s = NULL;
     }
 }
+static inline void fpClosep(FILE **fp) {
+    if (fp && *fp) {
+        fclose(*fp);
+        *fp = NULL;
+    }
+}
 
 #define _cleanup_sds_ __attribute__((cleanup(sdsClean)))
+#define _cleanup_fp_  __attribute__((cleanup(fpClosep)))
 
+__attribute__((warn_unused_result))
 static sds readSysfsFile(const char *path) {
-    FILE *f = fopen(path, "r");
+    _cleanup_fp_ FILE *f = fopen(path, "r");
     if (!f) return NULL;
     
     char buf[128];
@@ -46,17 +54,16 @@ static sds readSysfsFile(const char *path) {
         sdsfree(result);
         result = NULL;
     }
-    fclose(f);
     return result;
 }
 
+__attribute__((warn_unused_result))
 static bool writeControlFile(const char *path, const char *val) {
-    FILE *f = fopen(path, "w");
+    _cleanup_fp_ FILE *f = fopen(path, "w");
     if (!f) return false;
     
     size_t len = strlen(val);
     size_t written = fwrite(val, 1, len, f);
-    fclose(f);
     return (written == len);
 }
 
@@ -155,6 +162,7 @@ int cancelTask(void) {
     return status;
 }
 
+__attribute__((warn_unused_result))
 static bool isRtcWakeAlarmSet(void) {
     _cleanup_sds_ sds content = readSysfsFile("/sys/class/rtc/rtc0/wakealarm");
     if (!content || sdslen(content) == 0) {
@@ -172,7 +180,9 @@ static bool armRtcWakeAlarm(uint64_t wakeEpoch) { /*
 												  This feature has not yet been fully tested on Android / is currently under review;
 												  however, some older SoCs do not support this feature.
 												  */
-    writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0");
+    if (writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0") != 0) {
+    	log_error("failed to remove script: %s", SCRIPT_PATH);
+    }
     _cleanup_sds_ sds epochStr = sdscatprintf(sdsempty(), "%llu\n", (unsigned long long)wakeEpoch);
     bool ok = writeControlFile("/sys/class/rtc/rtc0/wakealarm", epochStr);
     return ok;
@@ -190,7 +200,6 @@ int main(int argc, const char **argv) {
 	  here, the device actually enters S5, reboots, and the script in /data/adb/service.d that you specified is executed (you must have Magisk or kernelsu),
 	  and the script deletes itself before doing anything so it doesn't run again on subsequent restarts.
 	  Also, this execution has high privileges, so you need to be careful about what you're running.
-      And you should be aware that the /data partition may be encrypted until the password is entered, so it's best to not touch this partition.
 	*/
     int wakeInSec = 0;
     int timeoutSec = 0;
@@ -432,10 +441,10 @@ static int setRyzenAIntelEco(bool enable, uint32_t targetWatts) {
                     float stapmRead = get_stapm_limit(ryzenHandle);
                     float fastRead = get_fast_limit(ryzenHandle);
                     float slowRead = get_slow_limit(ryzenHandle);
-                    if (!isnan(stapmRead) && stapmRead >= 10.0f) {
-                        baselineStapm = (uint32_t)(stapmRead * 1000.0f);
-                        baselineFast = (uint32_t)(fastRead * 1000.0f);
-                        baselineSlow = (uint32_t)(slowRead * 1000.0f);
+                    if (!isnan(stapmRead) && stapmRead >= 10.0f && stapmRead < 500.0f) {
+                        baselineStapm = (uint32_t)(stapmRead * 1000.0f + 0.5f);
+                        baselineFast = (fastRead > 0.0f && fastRead < 500.0f) ? (uint32_t)(fastRead * 1000.0f + 0.5f) : baselineStapm;
+                        baselineSlow = (slowRead > 0.0f && slowRead < 500.0f) ? (uint32_t)(slowRead * 1000.0f + 0.5f) : baselineStapm;
                         log_info("cached factory limits: %.1fW", stapmRead);
                     } else {
                         log_warn("current reading (%.1fW) is suspiciously low. Using default fallback: %.1fW", stapmRead, baselineStapm / 1000.0f);
@@ -500,11 +509,11 @@ static int setRyzenAIntelEco(bool enable, uint32_t targetWatts) {
     }
     if (!unsafe) {
         if (activeEcoWatts < minWatt) {
-            log_warn("target %dW is too low, clamping to safe 5W", activeEcoWatts);
-            activeEcoWatts = 5;
+            log_warn("target %dW is too low, clamping to safe %uW", activeEcoWatts, minWatt);
+            activeEcoWatts = minWatt;
         } else if (activeEcoWatts > maxWatt) {
-            log_warn("target %dW is too high, clamping to 35W", activeEcoWatts);
-            activeEcoWatts = 35;
+            log_warn("target %dW is too high, clamping to %uW", activeEcoWatts, maxWatt);
+            activeEcoWatts = maxWatt;
         }
     }
     if (intelCapable) {
@@ -546,14 +555,22 @@ static inline void sdsClean(sds *targSds) {
 static inline void tinydirClosep(tinydir_dir *dir) {
     if (dir) tinydir_close(dir);
 }
+static inline void fdClosep(int *fd) {
+    if (fd && *fd >= 0) {
+        close(*fd);
+        *fd = -1;
+    }
+}
 
 #define _cleanup_tinydir_ __attribute__((cleanup(tinydirClosep)))
 #define _cleanup_sds_     __attribute__((cleanup(sdsClean)))
+#define _cleanup_fd_      __attribute__((cleanup(fdClosep)))
 #define likely(x)         __builtin_expect(!!(x), 1) // !! --> bool only
 #define unlikely(x)       __builtin_expect(!!(x), 0)
 
+__attribute__((warn_unused_result))
 static sds readSysfsFile(const char *path) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    _cleanup_fd_ int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
 
     sds content = sdsempty();
@@ -563,19 +580,18 @@ static sds readSysfsFile(const char *path) {
     while ((bytesRead = read(fd, chunk, sizeof(chunk))) > 0) {
         content = sdscatlen(content, chunk, bytesRead);
     }
-    close(fd);
     return content;
 }
 
 static bool writeControlFile(const char *path, const char *val) {
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    _cleanup_fd_ int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return false;
     ssize_t len = (ssize_t)strlen(val);
     ssize_t written = write(fd, val, len);
-    close(fd);
     return written == len;
 }
 
+__attribute__((warn_unused_result))
 static uid_t resolveCallerUid(void) {
     const char *sudoUid = getenv("SUDO_UID");
     if (sudoUid) {
@@ -585,6 +601,7 @@ static uid_t resolveCallerUid(void) {
     return getuid();
 }
 
+__attribute__((warn_unused_result))
 static bool checkPidActive(pid_t pid) {
     int status;
     pid_t r = waitpid(pid, &status, WNOHANG);
@@ -604,6 +621,7 @@ static bool checkPidActive(pid_t pid) {
     return (errno == EPERM);
 }
 
+__attribute__((warn_unused_result))
 static sds readProcessComm(pid_t pid) {
     _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/comm", pid);
     sds comm = readSysfsFile(path);
@@ -615,6 +633,7 @@ static sds readProcessComm(pid_t pid) {
     return sdsnew("unknown");
 }
 
+__attribute__((warn_unused_result))
 static sds readProcessCgroup(pid_t pid) {
     _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/cgroup", pid);
     _cleanup_sds_ sds raw = readSysfsFile(path);
@@ -636,6 +655,7 @@ static sds readProcessCgroup(pid_t pid) {
     return cgroupResult;
 }
 
+__attribute__((warn_unused_result))
 static pid_t getParentPid(pid_t pid) {
     _cleanup_sds_ sds path = sdscatprintf(sdsempty(), "/proc/%d/status", pid);
     _cleanup_sds_ sds status = readSysfsFile(path);
@@ -656,6 +676,7 @@ static pid_t getParentPid(pid_t pid) {
     return ppid;
 }
 
+__attribute__((warn_unused_result))
 static bool isAncestorOfSelf(pid_t queryPid) {
     pid_t cur = getpid();
     while (cur > 1) {
@@ -667,6 +688,7 @@ static bool isAncestorOfSelf(pid_t queryPid) {
     return (cur == queryPid);
 }
 
+__attribute__((warn_unused_result))
 static bool isNumericString(const char *s) {
     if (!s || *s == '\0') return false;
     for (int i = 0; s[i]; i++) {
@@ -747,6 +769,7 @@ static void parseTargets(const char *input) {
     sdsfreesplitres(tokens, count);
 }
 
+__attribute__((warn_unused_result))
 static size_t countActivePids(void) {
     size_t active = 0;
     for (int i = 0; i < arrlen(monitoredList); i++) {
@@ -761,6 +784,7 @@ static size_t countActivePids(void) {
     return active;
 }
 
+__attribute__((warn_unused_result))
 static int acquireInhibitor(const char *what, const char *who, const char *why) { // what? who?? why!!!??
     sd_bus *bus = NULL;
     sd_bus_message *reply = NULL;
@@ -805,6 +829,7 @@ static void releaseInhibitor(void) {
     }
 }
 
+__attribute__((warn_unused_result))
 static bool isOtherProcessInhibited(const char *who) {
     if (!who) return false;
 
@@ -956,6 +981,7 @@ static void parseFreezePatterns(const char *input) {
     sdsfreesplitres(tokens, count);
 }
 
+__attribute__((warn_unused_result))
 static bool shouldFreezePid(pid_t pid) {
     if (pid <= 1 || isAncestorOfSelf(pid)) return false;
 
@@ -1040,7 +1066,10 @@ static void engageTargetedFreezer(void) {
 static void releaseTargetedFreezer(void) {
     if (!isFreezerActive && arrlen(frozenList) == 0) return;
 
-    writeControlFile(CGROUP_ICEBOX "/cgroup.freeze", "0");
+    if (writeControlFile(CGROUP_ICEBOX "/cgroup.freeze", "0") != 0) {
+        log_error("cannot write cgroup.freeze file");
+        return;
+    }
 
     size_t restored = 0;
     for (int i = 0; i < arrlen(frozenList); i++) {
@@ -1082,6 +1111,7 @@ static void restoreSystemState(void) {
     releasePowerProfile();
 }
 
+__attribute__((warn_unused_result))
 static bool isRtcWakeAlarmSet(void) {
     _cleanup_sds_ sds content = readSysfsFile("/sys/class/rtc/rtc0/wakealarm");
     if (!content || sdslen(content) == 0) {
@@ -1095,6 +1125,7 @@ static bool isRtcWakeAlarmSet(void) {
     return (alarmEpoch > (unsigned long long)time(NULL));
 }
 
+__attribute__((warn_unused_result))
 static bool armRtcWakeAlarm(uint64_t wakeEpoch) {
     writeControlFile("/sys/class/rtc/rtc0/wakealarm", "0");
     _cleanup_sds_ sds epochStr = sdscatprintf(sdsempty(), "%llu\n", (unsigned long long)wakeEpoch);
@@ -1102,6 +1133,7 @@ static bool armRtcWakeAlarm(uint64_t wakeEpoch) {
     return ok;
 }
 
+__attribute__((warn_unused_result))
 static bool triggerKernelSleep(bool hibernate) {
     sync();
     const char *state = hibernate ? "disk" : "mem";
@@ -1145,6 +1177,7 @@ static bool triggerKernelSleep(bool hibernate) {
 //     log_info("KMS backlight brightness restored to original hardware values");
 // }
 
+__attribute__((warn_unused_result))
 static bool isLidOpen(void) {
     if (ignoreLid) {
         return false;
@@ -1170,6 +1203,7 @@ static bool isLidOpen(void) {
     return openState;
 }
 
+__attribute__((warn_unused_result))
 static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /* 
                                                             In my opinion, this is the safest method to prevent elevating to the parent process's access level(su or 0 or everything you call it). 
                                                             If you notice any issues(I mean Vulnerability) with this method, please let me know by opening an issue.
@@ -1181,6 +1215,22 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
     if (pid < 0) return -1;
 
     if (pid == 0) { // child
+        clearenv();
+
+        // start root section
+        _cleanup_sds_ sds runtimeDir = sdscatprintf(sdsempty(), "/run/user/%u", pwd->pw_uid);
+        _cleanup_sds_ sds waylandSock = sdscatprintf(sdsempty(), "%s/wayland-0", runtimeDir);
+        setenv("XDG_RUNTIME_DIR", runtimeDir, 1);
+        _cleanup_sds_ sds dbusPath = sdscatprintf(sdsempty(), "unix:path=%s/bus", runtimeDir);
+        setenv("DBUS_SESSION_BUS_ADDRESS", dbusPath, 1);
+
+        if (access(waylandSock, F_OK) == 0) {
+            setenv("WAYLAND_DISPLAY", "wayland-0", 1); // I hate wayland
+        } else {
+            setenv("DISPLAY", ":0", 1);
+        }
+        // end root section
+
         capng_clear(CAPNG_SELECT_BOTH);
         if (capng_change_id(pwd->pw_uid, pwd->pw_gid, CAPNG_INIT_SUPP_GRP | CAPNG_CLEAR_BOUNDING) < 0) {
             _exit(126);
@@ -1190,24 +1240,26 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
             _exit(126);
         }
 
-        clearenv();
+        // start user section
         setenv("HOME", pwd->pw_dir, 1);
         setenv("USER", pwd->pw_name, 1);
         setenv("LOGNAME", pwd->pw_name, 1);
         setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
         if (pwd->pw_shell && pwd->pw_shell[0]) setenv("SHELL", pwd->pw_shell, 1);
 
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); /* 
+        execl(pwd->pw_shell, pwd->pw_shell, "-l", "-c", cmd, (char *)NULL); /* 
                                                          It's probably possible to carry out shell injection attacks,
                                                          but answer this question, which idiot would carry out shell injection attacks on themselves?
                                                          Based on the threat model, this variable is captured directly from the user by the tool without any filtering, and this function is only meant to execute it.
                                                          If the user wants to do something wrong, they can do it in the shell environment rather than in the program.
                                                          */
+        // end user section
         _exit(127);
     }
     return pid;
 }
 
+__attribute__((warn_unused_result))
 static pid_t spawnAsUserAsyncUnsafe(const char *cmd) {  /*
                                                         As its name suggests, it's considered unsafe unless you want to do something that requires sudo/su.
                                                         execUserCmdUnsafe is false by default.
