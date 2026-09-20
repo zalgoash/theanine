@@ -1208,6 +1208,10 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
                                                             In my opinion, this is the safest method to prevent elevating to the parent process's access level(su or 0 or everything you call it). 
                                                             If you notice any issues(I mean Vulnerability) with this method, please let me know by opening an issue.
                                                             */
+    log_info("this method can be unreliable! (spawnAsUserAsync); first test it with a shorter time interval to make sure it works.\n"
+         "If you run into any issues, report them on the repo's issue page.\n"
+         "As an alternative, you can run a daemon in the background using userdo (https://codeberg.org/kitb/userdo),\n"
+         "then use userdo with the exec-user-unsafe argument as a shortcut to execute with plain user privileges.");
     struct passwd *pwd = getpwuid(uid);
     if (!pwd) return -1;
 
