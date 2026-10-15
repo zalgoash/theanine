@@ -30,12 +30,12 @@ gcc -O2 -Wall -Wextra -Werror \
     -flto -s -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection -fPIE -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack -fwrapv \
     -o theanine
 
-sudo cp theanine /usr/local/bin/
+# sudo cp theanine /usr/local/bin/
 
-cd ..
-rm -rf ./theanine
+# cd ..
+# rm -rf ./theanine
 
-theanine -h
+# theanine -h
 ```
 You can copy and paste this command into most terminals and press Enter. If it fails due to network issues, rerun the command. If the compiler or linker throws an error, send it to me in an issue. I'll try to respond as soon as possible, and it may take up to four days, be aware that this program is written entirely for Linux and the Linux ecosystem (the majority of desktops). Don't try to compile it on PowerShell/CMD with MinGW and MSVC, or I'll laugh at you, also, only compile it with gcc and clang. I use the GNU standards(extensions) in my code.
 > The final binary, if you run `strip -s` on it, is about 60 kilobytes. With the right flags and upx, it can be even smaller, down to about 30 kilobytes and less
