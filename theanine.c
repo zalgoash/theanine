@@ -1387,7 +1387,7 @@ int main(int argc, const char **argv) {
     if (amITheFirstProc) {
         engageSystemState();
     } else {
-        log_warn("one or more additional active " APP_NAME " processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process / freeze and offline-cores and ... is ignored for newer processes");
+        log_warn("one or more additional active " APP_NAME " processes exist; to prevent interference; these processes defer the adjustment and restoration of system configuration settings to the initial process / freeze and offline-cores and ... is ignored for newer processes (Ignore this if you ran the program in user mode without sudo)");
     }
 
     // if (optSuppressDisplay) {
