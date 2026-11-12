@@ -17,6 +17,10 @@
 #include "log.h"
 #include <sys/stat.h>
 #include <errno.h>
+#include <signal.h>
+#include <dirent.h>
+#include <sys/resource.h>
+#include <ctype.h>
 
 #define APP_NAME "theanine-android"
 
@@ -39,6 +43,25 @@ static inline void fpClosep(FILE **fp) {
 
 #define _cleanup_sds_ __attribute__((cleanup(sdsClean)))
 #define _cleanup_fp_  __attribute__((cleanup(fpClosep)))
+
+typedef struct {
+    sds name;
+    uid_t uid;
+    bool isUidOnly;
+} ImmortalTarget;
+
+static volatile sig_atomic_t keepRunning = 1;
+
+static void handleSigint(int sig) {
+    (void)sig;
+    keepRunning = 0;
+}
+
+static void runSystemCmd(const char *cmd) {
+    if (!cmd || !*cmd) return;
+    int status = system(cmd);
+    (void)status;
+}
 
 __attribute__((warn_unused_result))
 static sds readSysfsFile(const char *path) {
@@ -65,6 +88,257 @@ static bool writeControlFile(const char *path, const char *val) {
     size_t len = strlen(val);
     size_t written = fwrite(val, 1, len, f);
     return (written == len);
+}
+
+static ImmortalTarget *parseImmortalTargets(const char *targetsStr, int *outCount) {
+    if (!targetsStr || !*targetsStr) {
+        *outCount = 0;
+        return NULL;
+    }
+
+    int count = 0;
+    sds *tokens = sdssplitlen(targetsStr, (ssize_t)strlen(targetsStr), ",", 1, &count);
+    if (!tokens || count == 0) {
+        *outCount = 0;
+        return NULL;
+    }
+
+    ImmortalTarget *targets = calloc((size_t)count, sizeof(ImmortalTarget));
+    if (!targets) {
+        sdsfreesplitres(tokens, count);
+        *outCount = 0;
+        return NULL;
+    }
+
+    for (int i = 0; i < count; i++) {
+        sdstrim(tokens[i], " \t\r\n");
+        char *endptr = NULL;
+        unsigned long val = strtoul(tokens[i], &endptr, 10);
+        if (*tokens[i] != '\0' && *endptr == '\0') {
+            targets[i].uid = (uid_t)val;
+            targets[i].isUidOnly = true;
+            targets[i].name = sdsnew(tokens[i]);
+        } else {
+            targets[i].name = sdsnew(tokens[i]);
+            targets[i].isUidOnly = false;
+            targets[i].uid = 0;
+
+            struct stat st;
+            _cleanup_sds_ sds p1 = sdscatprintf(sdsempty(), "/data/data/%s", targets[i].name);
+            if (stat(p1, &st) == 0) {
+                targets[i].uid = st.st_uid;
+            } else {
+                _cleanup_sds_ sds p2 = sdscatprintf(sdsempty(), "/data/user/0/%s", targets[i].name);
+                if (stat(p2, &st) == 0) {
+                    targets[i].uid = st.st_uid;
+                }
+            }
+        }
+    }
+
+    sdsfreesplitres(tokens, count);
+    *outCount = count;
+    return targets;
+}
+
+static void freeImmortalTargets(ImmortalTarget *targets, int count) {
+    if (!targets) return;
+    for (int i = 0; i < count; i++) {
+        if (targets[i].name) {
+            sdsfree(targets[i].name);
+        }
+    }
+    free(targets);
+}
+
+static void applyImmortalFrameworkSettings(const ImmortalTarget *targets, int targetCount) {
+    (void)!writeControlFile("/sys/power/wake_lock", "theanine_immortal\n");
+    runSystemCmd("settings put global cached_apps_freezer disabled");
+    runSystemCmd("device_config set_sync_disabled_for_tests persistent");
+    runSystemCmd("device_config put activity_manager use_freezer false");
+    runSystemCmd("device_config put activity_manager use_compaction false");
+    runSystemCmd("device_config put activity_manager max_cached_processes 1024");
+    runSystemCmd("device_config put activity_manager max_phantom_processes 2147483647");
+    runSystemCmd("device_config put activity_manager max_empty_time_millis 3600000000");
+    runSystemCmd("device_config put activity_manager power_check_max_cpu_1 100000");
+    runSystemCmd("device_config put activity_manager power_check_max_cpu_2 100000");
+    runSystemCmd("device_config put activity_manager power_check_max_cpu_3 100000");
+    runSystemCmd("device_config put activity_manager power_check_max_cpu_4 100000");
+
+    for (int i = 0; i < targetCount; i++) {
+        if (!targets[i].isUidOnly && targets[i].name) {
+            _cleanup_sds_ sds dCmd = sdscatprintf(sdsempty(), "dumpsys deviceidle whitelist +%s >/dev/null 2>&1", targets[i].name);
+            runSystemCmd(dCmd);
+            _cleanup_sds_ sds op1 = sdscatprintf(sdsempty(), "cmd appops set %s RUN_IN_BACKGROUND allow", targets[i].name);
+            runSystemCmd(op1);
+            _cleanup_sds_ sds op2 = sdscatprintf(sdsempty(), "cmd appops set %s RUN_ANY_IN_BACKGROUND allow", targets[i].name);
+            runSystemCmd(op2);
+            _cleanup_sds_ sds op3 = sdscatprintf(sdsempty(), "cmd appops set %s WAKE_LOCK allow", targets[i].name);
+            runSystemCmd(op3);
+            _cleanup_sds_ sds stb = sdscatprintf(sdsempty(), "cmd activity set-standby-bucket %s active", targets[i].name);
+            runSystemCmd(stb);
+        }
+        if (targets[i].uid > 0) {
+            _cleanup_sds_ sds np1 = sdscatprintf(sdsempty(), "cmd netpolicy add restrict-background-whitelist %u >/dev/null 2>&1", (unsigned int)targets[i].uid);
+            runSystemCmd(np1);
+            _cleanup_sds_ sds np2 = sdscatprintf(sdsempty(), "cmd netpolicy add app-idle-whitelist %u >/dev/null 2>&1", (unsigned int)targets[i].uid);
+            runSystemCmd(np2);
+        }
+    }
+}
+
+static void applyPidProtection(pid_t pid, uid_t uid) {
+    _cleanup_sds_ sds oomPath = sdscatprintf(sdsempty(), "/proc/%d/oom_score_adj", pid);
+    (void)!writeControlFile(oomPath, "-1000");
+
+    setpriority(PRIO_PROCESS, (id_t)pid, -20);
+
+    _cleanup_sds_ sds pidStr = sdscatprintf(sdsempty(), "%d", pid);
+    (void)!writeControlFile("/dev/cpuset/top-app/cgroup.procs", pidStr);
+
+    if (uid > 0) {
+        _cleanup_sds_ sds freezePath = sdscatprintf(sdsempty(), "/sys/fs/cgroup/uid_%u/pid_%d/cgroup.freeze", (unsigned int)uid, pid);
+        (void)!writeControlFile(freezePath, "0");
+    }
+}
+
+static void revertPidProtection(pid_t pid) {
+    _cleanup_sds_ sds oomPath = sdscatprintf(sdsempty(), "/proc/%d/oom_score_adj", pid);
+    (void)!writeControlFile(oomPath, "0");
+
+    setpriority(PRIO_PROCESS, (id_t)pid, 0);
+
+    _cleanup_sds_ sds pidStr = sdscatprintf(sdsempty(), "%d", pid);
+    (void)!writeControlFile("/dev/cpuset/foreground/cgroup.procs", pidStr);
+}
+
+static bool isPidMatch(pid_t pid, const ImmortalTarget *target) {
+    _cleanup_sds_ sds procDir = sdscatprintf(sdsempty(), "/proc/%d", pid);
+    struct stat st;
+    if (stat(procDir, &st) != 0) {
+        return false;
+    }
+
+    if (target->isUidOnly) {
+        return (st.st_uid == target->uid);
+    }
+
+    if (target->uid > 0 && st.st_uid == target->uid) {
+        return true;
+    }
+
+    _cleanup_sds_ sds cmdlinePath = sdscatprintf(sdsempty(), "/proc/%d/cmdline", pid);
+    _cleanup_fp_ FILE *f = fopen(cmdlinePath, "r");
+    if (f) {
+        char buf[256];
+        if (fgets(buf, sizeof(buf), f)) {
+            if (strstr(buf, target->name) != NULL) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void revertImmortalSettings(const ImmortalTarget *targets, int targetCount) {
+    (void)!writeControlFile("/sys/power/wake_unlock", "theanine_immortal\n");
+    runSystemCmd("settings put global cached_apps_freezer enabled");
+    runSystemCmd("device_config put activity_manager use_freezer true");
+    runSystemCmd("device_config put activity_manager use_compaction true");
+    runSystemCmd("device_config put activity_manager max_cached_processes 32");
+    runSystemCmd("device_config put activity_manager max_phantom_processes 32");
+    runSystemCmd("device_config put activity_manager max_empty_time_millis 1800000");
+
+    for (int i = 0; i < targetCount; i++) {
+        if (!targets[i].isUidOnly && targets[i].name) {
+            _cleanup_sds_ sds dCmd = sdscatprintf(sdsempty(), "dumpsys deviceidle whitelist -%s >/dev/null 2>&1", targets[i].name);
+            runSystemCmd(dCmd);
+            _cleanup_sds_ sds op1 = sdscatprintf(sdsempty(), "cmd appops set %s RUN_IN_BACKGROUND default", targets[i].name);
+            runSystemCmd(op1);
+            _cleanup_sds_ sds op2 = sdscatprintf(sdsempty(), "cmd appops set %s RUN_ANY_IN_BACKGROUND default", targets[i].name);
+            runSystemCmd(op2);
+            _cleanup_sds_ sds op3 = sdscatprintf(sdsempty(), "cmd appops set %s WAKE_LOCK default", targets[i].name);
+            runSystemCmd(op3);
+            _cleanup_sds_ sds stb = sdscatprintf(sdsempty(), "cmd activity set-standby-bucket %s working_set", targets[i].name);
+            runSystemCmd(stb);
+        }
+        if (targets[i].uid > 0) {
+            _cleanup_sds_ sds np1 = sdscatprintf(sdsempty(), "cmd netpolicy remove restrict-background-whitelist %u >/dev/null 2>&1", (unsigned int)targets[i].uid);
+            runSystemCmd(np1);
+            _cleanup_sds_ sds np2 = sdscatprintf(sdsempty(), "cmd netpolicy remove app-idle-whitelist %u >/dev/null 2>&1", (unsigned int)targets[i].uid);
+            runSystemCmd(np2);
+        }
+    }
+
+    DIR *dir = opendir("/proc");
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+            pid_t pid = (pid_t)atoi(entry->d_name);
+            if (pid <= 1) continue;
+
+            for (int i = 0; i < targetCount; i++) {
+                if (isPidMatch(pid, &targets[i])) {
+                    revertPidProtection(pid);
+                    break;
+                }
+            }
+        }
+        closedir(dir);
+    }
+}
+
+static int runImmortalMode(const char *targetsStr) {
+    int targetCount = 0;
+    ImmortalTarget *targets = parseImmortalTargets(targetsStr, &targetCount);
+    if (!targets || targetCount == 0) {
+        log_error("failed to parse immortal targets");
+        return -1;
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handleSigint;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+
+    applyImmortalFrameworkSettings(targets, targetCount);
+    (void)!writeControlFile("/proc/self/oom_score_adj", "-1000");
+
+    log_info("monitoring target processes (press Ctrl+C to stop and revert)");
+
+    while (keepRunning) {
+        DIR *dir = opendir("/proc");
+        if (dir) {
+            struct dirent *entry;
+            while ((entry = readdir(dir)) != NULL) {
+                if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+                pid_t pid = (pid_t)atoi(entry->d_name);
+                if (pid <= 1) continue;
+
+                for (int i = 0; i < targetCount; i++) {
+                    if (isPidMatch(pid, &targets[i])) {
+                        applyPidProtection(pid, targets[i].uid);
+                        break;
+                    }
+                }
+            }
+            closedir(dir);
+        }
+
+        for (int i = 0; i < 10 && keepRunning; i++) {
+            usleep(100000);
+        }
+    }
+
+    log_info("signal received; restoring previous system state...");
+    revertImmortalSettings(targets, targetCount);
+    freeImmortalTargets(targets, targetCount);
+    log_info("system state restored successfully");
+
+    return 0;
 }
 
 int deployOneshotScript(const char *cmd, int timeoutSec) {
@@ -205,9 +479,11 @@ int main(int argc, const char **argv) {
     int timeoutSec = 0;
     int cancelTaskOpt = false;
     const char *execUserCmd = NULL;
+    const char *immortalTargets = NULL;
 
     struct argparse_option options[] = {
         OPT_HELP(),
+        OPT_STRING('i', "immortal", &immortalTargets, "comma-separated package names or UIDs to make immortal", NULL, 0, 0),
         OPT_INTEGER('t', "time", &timeoutSec, "script deadline in seconds", NULL, 0, 0),
         OPT_INTEGER(0, "wake-in", &wakeInSec, "schedule RTC wakealarm after N seconds", NULL, 0, 0),
         OPT_STRING(0, "exec-user", &execUserCmd, "execute one-shot command with service.d after the first boot", NULL, 0, 0),
@@ -216,6 +492,7 @@ int main(int argc, const char **argv) {
     };
 
     const char *usages[] = {
+        "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m --immortal <pack1,pack2,uid>",
         "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m --wake-in <seconds>",
         "\x1b[32m\x1b[1m" APP_NAME "\x1b[0m <seconds>",
         NULL,
@@ -228,6 +505,14 @@ int main(int argc, const char **argv) {
 
     if (cancelTaskOpt) {
     	return cancelTask();
+    }
+
+    if (immortalTargets != NULL) {
+        if (geteuid() != 0) {
+            log_error("root privileges required");
+            return -1;
+        }
+        return runImmortalMode(immortalTargets);
     }
     
     if (wakeInSec <= 0 && argc > 0) {
@@ -1209,9 +1494,9 @@ static pid_t spawnAsUserAsync(const char *cmd, uid_t uid) { /*
                                                             If you notice any issues(I mean Vulnerability) with this method, please let me know by opening an issue.
                                                             */
     log_info("this method can be unreliable! (spawnAsUserAsync); first test it with a shorter time interval to make sure it works.\n"
-         "If you run into any issues, report them on the repo's issue page.\n"
-         "As an alternative, you can run a daemon in the background using userdo (https://codeberg.org/kitb/userdo),\n"
-         "then use userdo with the exec-user-unsafe argument as a shortcut to execute with plain user privileges.");
+	         "If you run into any issues, report them on the repo's issue page.\n"
+	         "As an alternative, you can run a daemon in the background using userdo (https://codeberg.org/kitb/userdo),\n"
+	         "then use userdo with the exec-user-unsafe argument as a shortcut to execute with plain user privileges.");
     struct passwd *pwd = getpwuid(uid);
     if (!pwd) return -1;
 
