@@ -307,7 +307,7 @@ static int runImmortalMode(const char *targetsStr) {
     applyImmortalFrameworkSettings(targets, targetCount);
     (void)!writeControlFile("/proc/self/oom_score_adj", "-1000");
 
-    log_info("monitoring target processes (press Ctrl+C to stop and revert)");
+    log_info("monitoring target processes (press Ctrl+C to stop and revert) / for very strict OEMs, it is recommended to use this Xposed module for your important apps for a higher process survival reliability factor: https://codeberg.org/kitb/theanineAndroid/releases");
 
     while (keepRunning) {
         DIR *dir = opendir("/proc");
