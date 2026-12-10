@@ -1088,7 +1088,7 @@ static int acquireInhibitor(const char *what, const char *who, const char *why) 
                            "Inhibit",
                            &error,
                            &reply,
-                           "ssss", // I'm not a Java programmer, but I know what it feels like to declare arguments.
+                           "ssss", // I'm not a Java programmer, but I know what it feels like to declare arguments. (yes i am, I was just messing with you lol)
                            what, who, why, "block");
     if (r < 0) {
         log_error("inhibit request rejected: %s", error.message);
